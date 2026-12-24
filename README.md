@@ -4,12 +4,15 @@ Wayland/Hyprland Wi-Fi manager and desktop gravitational lensing overlay built o
 
 ## Preview
 
-![Bin Idris Live Overlay](assets/bin-idris-live.jpg)
-
 ![Bin Idris Deep Zoom](assets/bin-idris-zoom.jpg)
 
-- **Live Hyprland Overlay**: [`assets/bin-idris-live.jpg`](assets/bin-idris-live.jpg)
+![Bin Idris Live Overlay](assets/bin-idris-live.jpg)
+
+![Bin Idris Cosmic Zoom Out](assets/bin-idris-zoom-out.jpg)
+
 - **Live Deep Zoom**: [`assets/bin-idris-zoom.jpg`](assets/bin-idris-zoom.jpg)
+- **Live Hyprland Overlay (Default)**: [`assets/bin-idris-live.jpg`](assets/bin-idris-live.jpg)
+- **Live Cosmic Zoom Out**: [`assets/bin-idris-zoom-out.jpg`](assets/bin-idris-zoom-out.jpg)
 - **Headless Offscreen Render**: [`assets/bin-idris-preview.png`](assets/bin-idris-preview.png)
 
 ## Features
