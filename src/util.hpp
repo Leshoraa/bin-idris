@@ -56,22 +56,6 @@ inline std::string normalizeHexAddr(std::string s) {
     return s.substr(nz);
 }
 
-inline std::string jsonEscape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out.push_back(c); break;
-        }
-    }
-    return out;
-}
-
 inline std::string homeDir() {
     const char* h = std::getenv("HOME");
     return (h && h[0]) ? std::string(h) : "/tmp";
@@ -257,8 +241,14 @@ inline bool getIntPair(const std::string& obj, std::string_view key, int& x, int
     if (comma == std::string::npos || comma >= b) return false;
     std::string sx = trim(std::string_view(obj).substr(a + 1, comma - (a + 1)));
     std::string sy = trim(std::string_view(obj).substr(comma + 1, b - 1 - (comma + 1)));
-    x = static_cast<int>(std::llround(std::strtod(sx.c_str(), nullptr)));
-    y = static_cast<int>(std::llround(std::strtod(sy.c_str(), nullptr)));
+    if (sx.empty() || sy.empty()) return false;
+    char* endx = nullptr;
+    char* endy = nullptr;
+    double vx = std::strtod(sx.c_str(), &endx);
+    double vy = std::strtod(sy.c_str(), &endy);
+    if (endx == sx.c_str() || endy == sy.c_str() || !std::isfinite(vx) || !std::isfinite(vy)) return false;
+    x = static_cast<int>(std::llround(vx));
+    y = static_cast<int>(std::llround(vy));
     return true;
 }
 

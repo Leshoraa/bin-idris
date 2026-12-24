@@ -103,18 +103,18 @@ float vnoise(vec2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-float fbm4(vec2 p) {
+float fbm3(vec2 p) {
     float v = 0.0;
-    float amp = 0.52;
+    float amp = 0.56;
     vec2 c = p;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         v += amp * vnoise(c);
         vec2 n = vec2(
             0.80 * c.x + 0.60 * c.y,
            -0.60 * c.x + 0.80 * c.y
         ) * 2.04 + vec2(7.3, 11.9);
         c = n;
-        amp *= 0.49;
+        amp *= 0.48;
     }
     return v;
 }
@@ -239,8 +239,8 @@ void main() {
         vec2 uvWing = vec2(ptx * 4.6 - tVal * 1.42, (pty - yWingC) * 38.0);
         vec2 uu = mix(uvSwirl, uvWing, wingBlend * 0.68);
 
-        float turbA = fbm4(uu);
-        float turbB = fbm4(vec2(uu.x * 2.35 + turbA * 1.25 - tVal * 0.48, uu.y * 2.35 - turbA * 0.65));
+        float turbA = fbm3(uu);
+        float turbB = fbm3(vec2(uu.x * 2.35 + turbA * 1.25 - tVal * 0.48, uu.y * 2.35 - turbA * 0.65));
 
         float contour = dUni * 64.0 + (turbA - 0.5) * 2.6 + (turbB - 0.5) * 1.25;
         float fineTracks = pow(max(0.5 + 0.5 * sin(contour * 1.85), 0.0), 2.1);
@@ -287,8 +287,8 @@ void main() {
         float bHalf = (0.014 + 0.018 * smoothstep(0.0, rShadow * 1.35, ax))
                     * (1.0 - 0.50 * smoothstep(rShadow * 1.35, 1.32, ax));
         float ybN = abs(dyB) / max(bHalf, 0.004);
-        float bf1 = fbm4(vec2(ptx * 6.0 - tVal * 1.65, dyB * 46.0 + 1.3));
-        float bf2 = fbm4(vec2(ptx * 13.0 - tVal * 2.75 + bf1 * 0.8, dyB * 88.0 - 2.9));
+        float bf1 = fbm3(vec2(ptx * 6.0 - tVal * 1.65, dyB * 46.0 + 1.3));
+        float bf2 = fbm3(vec2(ptx * 13.0 - tVal * 2.75 + bf1 * 0.8, dyB * 88.0 - 2.9));
         float bPlasma = 0.48 + 0.48 * bf1 + 0.34 * bf2;
         float bEnv = exp(-pow(max(ax * 0.72, 0.0), 2.2)) * (1.0 - smoothstep(0.95, 1.38, ax));
         float bCore = exp(-ybN * ybN * 3.4) * bPlasma;
@@ -502,14 +502,18 @@ void processCmd(const std::string& raw) {
 
 void drainSocket() {
     if (g_st.sockFd < 0) return;
-    char buf[512];
+    char buf[1024];
     while (true) {
-        ssize_t n = recv(g_st.sockFd, buf, sizeof(buf) - 1, 0);
+        ssize_t n = recv(g_st.sockFd, buf, sizeof(buf) - 1, MSG_TRUNC);
         if (n < 0) {
             if (errno == EINTR) continue;
             break;
         }
         if (n == 0) break;
+        if (n >= static_cast<ssize_t>(sizeof(buf))) {
+            // Drop oversized datagram cleanly instead of executing truncated command
+            continue;
+        }
         buf[n] = '\0';
         std::istringstream iss(buf);
         std::string line;
@@ -612,7 +616,7 @@ void setupSocket() {
         close(fd);
         return;
     }
-    chmod(kSockPath, 0666);
+    chmod(kSockPath, 0600);
     g_st.sockFd = fd;
 }
 
@@ -636,7 +640,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     g_st.tickListener = Event::bus()->m_events.tick.listen([]() {
         drainSocket();
-        if (g_st.warp > 0.001f || g_st.targetWarp > 0.001f) {
+        // Only kick damage from tick when waking up before the render loop drives damage itself
+        if ((g_st.warp > 0.001f || g_st.targetWarp > 0.001f) && !g_st.shaderApplied) {
             damageCurrentMonitor();
         }
     });

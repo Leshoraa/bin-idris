@@ -24,7 +24,7 @@ namespace bh {
 
 class App {
 public:
-    explicit App(Mode mode);
+    explicit App(Mode mode, float renderScale = 0.60f);
     ~App();
 
     bool init();
@@ -86,7 +86,6 @@ private:
     float connAlpha_ = 0.0f;
     float connStart_ = 0.0f;
     float connEnd_ = 1.05f;
-    bool connHasInit_ = false;
     bool firstWifiScanDone_ = false;
     ConnAnim connAnim_ = ConnAnim::None;
     std::string connSsid_;
@@ -101,6 +100,7 @@ private:
     int logicalW_ = 1600;
     int logicalH_ = 1000;
     double scale_ = 1.2;
+    float renderScale_ = 0.60f;
     int physW_ = 1920;
     int physH_ = 1200;
 

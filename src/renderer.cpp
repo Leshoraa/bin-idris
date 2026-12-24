@@ -119,6 +119,8 @@ uniform sampler2D uScene;
 uniform sampler2D uBloom0;
 uniform sampler2D uBloom2;
 uniform vec2 uPxSize;
+uniform vec2 uSceneTexel;
+uniform float uSharpen;
 uniform float uTime;
 uniform float uWarp;
 uniform float uZoom;
@@ -150,6 +152,18 @@ void main() {
     if (w <= 0.001) {
         fragColor = vec4(raw, 1.0);
         return;
+    }
+
+    // Ringing-free 5-tap CAS-lite contrast-adaptive sharpening when sceneFbo is upscaled
+    if (uSharpen > 0.005) {
+        vec3 n = texture(uScene, clamp(vUv + vec2(0.0, uSceneTexel.y), vec2(0.001), vec2(0.999))).rgb;
+        vec3 s = texture(uScene, clamp(vUv - vec2(0.0, uSceneTexel.y), vec2(0.001), vec2(0.999))).rgb;
+        vec3 e = texture(uScene, clamp(vUv + vec2(uSceneTexel.x, 0.0), vec2(0.001), vec2(0.999))).rgb;
+        vec3 wt = texture(uScene, clamp(vUv - vec2(uSceneTexel.x, 0.0), vec2(0.001), vec2(0.999))).rgb;
+        vec3 mn = min(raw, min(min(n, s), min(e, wt)));
+        vec3 mx = max(raw, max(max(n, s), max(e, wt)));
+        vec3 sharp = raw + (raw * 4.0 - (n + s + e + wt)) * (0.20 * uSharpen);
+        raw = clamp(sharp, mn, mx);
     }
 
     vec3 hdr = unpackHdr(raw);
@@ -193,18 +207,13 @@ uniform vec2 uCenterPx;
 uniform float uTime;
 uniform float uWarp;
 uniform float uTiltRad;
-uniform float uZoom;
-uniform vec3 uTint;
 uniform int uFlipY;
 uniform vec2 uConnPos;
-uniform float uConnActive;
 uniform vec2 uConnRange;
 
 // CPU-precomputed per-frame uniforms (eliminates millions of redundant ALU ops per frame)
 uniform float uInvHalfMinDim;
-uniform vec3 uTintMul;
 uniform float uEffZoom;
-uniform float uFarSpan;
 uniform float uFarBlend;
 uniform float uCamDist;
 uniform vec2 uTiltCS;
@@ -223,21 +232,14 @@ uniform vec3 uBDir;
 uniform float uBObs;
 uniform float uGamObs;
 uniform vec3 uVcam;
-uniform float uLapse0;
-uniform float uSpinY;
-uniform float uRsExtHit;
-uniform float uRSingKill;
 uniform float uRExit;
 uniform float uDiskROut;
 uniform float uSky3DBlend;
 uniform float uDesktopDiveFade;
 uniform float uEin2DFade;
 uniform float uStarPxScale;
-uniform float uSingBlackout;
 uniform float uConnAct;
 uniform vec2 uConnImpactXZ;
-uniform vec2 uConnDiskPx;
-uniform vec2 uConnDiskVel;
 uniform vec2 uWispP1;
 uniform vec2 uWispP2;
 uniform vec2 uWispP3;
@@ -247,6 +249,8 @@ uniform vec4 uKsE1;
 uniform vec4 uKsE2;
 uniform vec4 uKsE3;
 uniform vec4 uKsInfo;
+uniform vec4 uKsLcH;
+uniform vec4 uKsRadii;
 
 float streamWindow(float s, vec2 range) {
     float headW = 1.0 - smoothstep(range.y - 0.11, range.y + 0.02, s);
@@ -317,45 +321,6 @@ vec3 fbmGrad2(vec2 p) {
         amp *= 0.40;
     }
     return vec3(v, g);
-}
-
-vec3 fbmGrad3(vec2 p) {
-    float v = 0.0;
-    vec2 g = vec2(0.0);
-    float amp = 0.54;
-    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-    mat2 rotT = mat2(0.80, -0.60, 0.60, 0.80);
-    mat2 accM = mat2(1.0, 0.0, 0.0, 1.0);
-    for (int i = 0; i < 3; i++) {
-        vec3 ng = vnoiseGrad(p);
-        v += amp * ng.x;
-        g += amp * (accM * ng.yz);
-        p = rot * p * 2.04 + vec2(7.3, 11.9);
-        accM = rotT * accM * 2.04;
-        amp *= 0.48;
-    }
-    return vec3(v, g);
-}
-
-float ridged2(vec2 p) {
-    float v = 0.0;
-    float amp = 0.62;
-    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-    for (int i = 0; i < 2; i++) {
-        float n = vnoise(p);
-        float r = 1.0 - abs(n * 2.0 - 1.0);
-        v += amp * r * r;
-        p = rot * p * 2.05 + vec2(5.7, 17.3);
-        amp *= 0.45;
-    }
-    return v;
-}
-
-vec3 spectralSilk(float t) {
-    vec3 a = vec3(0.55, 0.52, 0.58);
-    vec3 b = vec3(0.42, 0.38, 0.44);
-    vec3 d = vec3(0.08, 0.34, 0.64);
-    return clamp(a + b * cos(6.28318 * (t + d)), 0.0, 1.0);
 }
 
 vec3 blackbodyPlanck(float t) {
@@ -443,15 +408,6 @@ vec3 starLayerLensed(vec2 sp, float cellSize, float density, float seed, vec2 ta
     float absorb = clamp(dustExt * 0.72, 0.0, 0.80);
     res *= mix(vec3(1.0), vec3(1.0, 0.78, 0.58), absorb) * (1.0 - absorb);
     return res;
-}
-
-vec3 acesTone(vec3 x) {
-    vec3 s = x / (vec3(1.0) + x * 0.20);
-    return clamp(
-        (s * (2.51 * s + vec3(0.03))) / (s * (2.43 * s + vec3(0.59)) + vec3(0.14)),
-        vec3(0.0),
-        vec3(1.0)
-    );
 }
 
 // Multiscale Zel'dovich Cosmic Web, Milky Way Dust Corridor & Vascular/Rayleigh-Taylor IFN Filaments
@@ -620,7 +576,7 @@ float macroCloudSeed(vec2 p) {
 
 // Pulverized Stellar-Debris Accretion Disk:
 // Differential Keplerian shear + curl eddies + Novikov-Thorne temperature + dark silicate dust lanes + relativistic beaming
-vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpactXZ, float connActive, float plungeMix, float bendSoFar, float farBlend) {
+vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec2 connImpactXZ, float connActive, float plungeMix, float bendSoFar, float farBlend) {
     const float rISCO = 1.48;
     const float rMinHard = 1.08;
     float rOut = uDiskROut;
@@ -648,12 +604,14 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
 
     float macroCloud = fbm2(pShear * 0.72 + wOff * 0.42);
 
-    vec2 pOrb = vec2(cos(phiKep + logR * mix(1.85, 1.35, farBlend)), sin(phiKep + logR * mix(1.85, 1.35, farBlend))) * (2.6 + 0.75 * logR)
+    float orbAng = phiKep + logR * mix(1.85, 1.35, farBlend);
+    vec2 pOrb = vec2(cos(orbAng), sin(orbAng)) * (2.6 + 0.75 * logR)
               + vec2(logR * 11.0, -logR * 7.6) + wOff * 0.56;
     float fibMed = softFiber(pOrb * 1.18 + vec2(macroCloud * 0.40, -macroCloud * 0.30));
     float fibFine = softFiber(pOrb * 2.60 - wOff * 0.42 + vec2(fibMed * 0.42, -fibMed * 0.32));
 
-    vec2 pCloud = vec2(cos(phiKep + logR * 0.90), sin(phiKep + logR * 0.90)) * (3.8 + 1.10 * logR)
+    float cloudAng = phiKep + logR * 0.90;
+    vec2 pCloud = vec2(cos(cloudAng), sin(cloudAng)) * (3.8 + 1.10 * logR)
                 + vec2(logR * 5.2, -logR * 3.8) + wOff * 0.85;
     float billowBase = cloudBillow(pCloud * 0.85, wOff * 0.90);
     float billowSub = cloudBillow(pCloud * 1.92 + vec2(3.1, -1.9), -wOff * 0.65 + vec2(billowBase * 0.45, -billowBase * 0.35));
@@ -662,7 +620,6 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
     float grazing = smoothstep(0.032, 0.16, abs(rayDir.y));
     bool isLowerArch = (crossIdx >= 1 && rayDir.y > 0.0);
     // Strictly axisymmetric disk profile on primary crossing (zero hit.z clipping / shoulder kinks)
-    float upperArchMask = 0.0;
     float farArchDrop = isLowerArch
         ? exp(-max(r - 1.64, 0.0) * 0.72)
         : ((crossIdx >= 1) ? exp(-max(r - 1.64, 0.0) * 0.88) : 1.0);
@@ -855,8 +812,7 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
         float innerSilk = smoothstep(6.4, 1.65, r);
         float tempFar = clamp(
             (smoothstep(rOut * 0.54, rISCO + 0.16, r) * 0.54 + innerSilk * 0.26 + ntStressFar * 0.12) * (0.74 + 0.26 * gravShift)
-            + (doppler - 0.96) * 0.28 + wispFar * 0.12 + impactHeat + silkSpec * 0.20 - darkLaneFar * 0.12
-            + 0.03 * upperArchMask,
+            + (doppler - 0.96) * 0.28 + wispFar * 0.12 + impactHeat + silkSpec * 0.20 - darkLaneFar * 0.12,
             0.0, 1.0
         );
         temp = mix(tempClose, tempFar, farBlend);
@@ -887,7 +843,6 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
         c = mix(c, cNolan, farBlend);
     }
     c *= mix(vec3(1.0), vec3(0.82, 0.64, 0.48), darkFold * 0.28);
-    c *= tintMul;
 
     float frontVis = 1.0;
     float leftWingLift = 1.0 + 0.14 * farBlend * smoothstep(1.5, -5.5, hit.x) * smoothstep(3.8, 10.5, r) * (1.0 - smoothstep(14.0, rOut, r));
@@ -914,7 +869,7 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
     float alphaFrontClose = mix(alphaFrontCloseRaw, min(alphaFrontCloseRaw, alphaEmissive), rimGate) * grazingWingFade;
     float outerFarLaneFade = 1.0 - smoothstep(9.5, rOut * 0.88, r);
     float alphaFront = (farBlend > 0.002)
-        ? mix(alphaFrontClose, clamp(1.0 - exp(-(density + darkLaneFar * 0.22 * outerFarLaneFade) * mix(1.56, 1.24, upperArchMask)), 0.0, mix(0.94, 0.82, upperArchMask)), farBlend)
+        ? mix(alphaFrontClose, clamp(1.0 - exp(-(density + darkLaneFar * 0.22 * outerFarLaneFade) * 1.56), 0.0, 0.94), farBlend)
         : alphaFrontClose;
 
     float alphaBackCloseRaw = clamp(density * archOuter * mix(0.58, 0.76, plungeMix) * mix(1.0, 1.16, lowerFar), 0.0, mix(0.86, 0.92, plungeMix)) * smoothstep(0.015, 0.11, abs(rayDir.y));
@@ -954,7 +909,7 @@ vec3 cubicBezierSigned(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d) {
     return vec3(sqrt(bestD2) * bestSign, bestT, sqrt(bestD2));
 }
 
-vec3 evalTidalWisp(vec2 px, vec2 starPx, vec2 p1, vec2 p2, vec2 p3, float zoom, vec3 tintMul, vec2 connRange) {
+vec3 evalTidalWisp(vec2 px, vec2 starPx, vec2 p1, vec2 p2, vec2 p3, float zoom, vec2 connRange) {
     vec3 bInfo = cubicBezierSigned(px, starPx, p1, p2, p3);
     float sDist = bInfo.x;
     float t = bInfo.y;
@@ -1010,13 +965,9 @@ vec3 evalTidalWisp(vec2 px, vec2 starPx, vec2 p1, vec2 p2, vec2 p3, float zoom, 
     vec3 outCol = (coreCol * (coreThread * 0.72 + spark * 0.95) + bodyCol * (filaments * 0.82 + wake)) * win
                 + coreCol * (exp(-(dCore * dCore) / max(coreW * coreW * 2.8, 1.0)) * (headFlare * 0.90 + tailFlare * 0.70));
 
-    return outCol * tintMul * envEnd;
+    return outCol * envEnd;
 }
 
-// Unified C^inf 3D Kerr-Doran horizon-penetrating geodesic physics (single continuous spacetime):
-// Oblate spheroidal (rk, sigma) for M_K=0.56, a_K=0.44 -> R+ ~ 0.96, r- = 0.2136 (Eq R- ~ 0.49),
-// 1D Spinning Kerr Ringularity (rho = 0.44, y = 0), and Antiverse (rk < 0) through aperture (rho < 0.44).
-// Exact analytical gradient grad(p . v_river) evaluated in ONE fused pass per step (zero finite differences).
 // Single-Spacetime Exact 4D Kerr-Schild Null Hamiltonian Field & Analytic Gradient
 // Metric: g_{mu nu} = eta_{mu nu} + 2 H(x) l_mu l_nu, H = M r^3 / (r^4 + a^2 y^2 + eps_R)
 // Backward null Hamilton equations (preserving H = 1/2 (|p|^2 - E^2 - 2H(E + p.l)^2) = 0):
@@ -1037,66 +988,58 @@ void evalKsField(
 ) {
     float a = -aKS;
     float a2 = max(aKS * aKS, 1.0e-5);
+    float py2 = p.y * p.y;
     float rSq = dot(p, p);
     float q = rSq - a2;
-    float disc = sqrt(q * q + 4.0 * a2 * p.y * p.y + 1.0e-6);
+    float disc = sqrt(q * q + 4.0 * a2 * py2 + 1.0e-6);
     float r2 = (q < 0.0)
-        ? (2.0 * a2 * p.y * p.y) / max(disc - q, 1.0e-7)
+        ? (2.0 * a2 * py2) / max(disc - q, 1.0e-7)
         : 0.5 * (q + disc);
     float rAbs = sqrt(max(r2, 0.0));
     float rSafe = max(rAbs, 2.0e-3);
     float r = side * rAbs;
     rOut = r;
 
-    float denomS = r2 * r2 + a2 * p.y * p.y + 1.0e-5;
-    float r2a2 = r2 + a2;
-    float invR2a2 = 1.0 / r2a2;
-    float invDS = 1.0 / denomS;
-
+    float r2Sq = r2 * r2;
+    float invDS = 1.0 / (r2Sq + a2 * py2 + 1.0e-5);
+    float invR2a2 = 1.0 / (r2 + a2);
     float Hks = mKS * (r2 * r) * invDS;
     HksOut = Hks;
 
+    // Exact identity ly = y / r (avoids extra sqrt + division outside the tiny-r core)
     float sy = (p.y * side >= 0.0) ? 1.0 : -1.0;
-    float lx = (r * p.x + a * p.z) * invR2a2;
-    float ly = sy * sqrt(max((disc - q) / (2.0 * a2), 0.0));
-    float lz = (r * p.z - a * p.x) * invR2a2;
-    lOut = vec3(lx, ly, lz);
+    float invSR = 1.0 / (side * rSafe);
+    float ly = (rAbs < 8.0e-3)
+        ? sy * sqrt(max((disc - q) / (2.0 * a2), 0.0))
+        : (p.y * invSR);
+    float numX = r * p.x + a * p.z;
+    float numZ = r * p.z - a * p.x;
+    lOut = vec3(numX * invR2a2, ly, numZ * invR2a2);
 
     float S = Econst + dot(pv, lOut);
     SOut = S;
     float twHS = 2.0 * Hks * S;
 
     float invD = 1.0 / disc;
-    vec3 gr2 = vec3(
-        p.x * (1.0 + q * invD),
-        p.y * (1.0 + (q + 2.0 * a2) * invD),
-        p.z * (1.0 + q * invD)
-    );
+    float qD = 1.0 + q * invD;
+    vec3 gr2 = vec3(p.x * qD, p.y * (qD + 2.0 * a2 * invD), p.z * qD);
     vec3 gr = (side * (0.5 / rSafe)) * gr2;
 
-    float cH = mKS * r * invDS * (1.5 - 2.0 * r2 * r2 * invDS);
-    vec3 gH = cH * gr2;
+    vec3 gH = (mKS * r * invDS * (1.5 - 2.0 * r2Sq * invDS)) * gr2;
     gH.y -= Hks * (2.0 * a2 * p.y * invDS);
 
-    float numX = r * p.x + a * p.z;
-    float numZ = r * p.z - a * p.x;
-    float invR2a2_2 = invR2a2 * invR2a2;
-    float dlDrXZ = pv.x * (p.x * invR2a2 - numX * (2.0 * r) * invR2a2_2)
-                 + pv.z * (p.z * invR2a2 - numZ * (2.0 * r) * invR2a2_2);
+    float inv2 = invR2a2 * invR2a2;
+    float dlDrXZ = pv.x * (p.x * invR2a2 - numX * (2.0 * r) * inv2)
+                 + pv.z * (p.z * invR2a2 - numZ * (2.0 * r) * inv2);
 
     vec3 gly;
     if (rAbs < 8.0e-3) {
         float lySafe = (abs(ly) > 0.05) ? ly : (sy * 0.05);
         float inv2a2Ly = 1.0 / (2.0 * a2 * lySafe);
-        float kQ = q * invD - 1.0;
-        gly = vec3(
-            kQ * p.x,
-            (kQ + 2.0 * a2 * invD) * p.y,
-            kQ * p.z
-        ) * inv2a2Ly;
+        float kQ = qD - 2.0;
+        gly = vec3(kQ * p.x, (kQ + 2.0 * a2 * invD) * p.y, kQ * p.z) * inv2a2Ly;
     } else {
-        float invR = 1.0 / (side * rSafe);
-        gly = (vec3(0.0, 1.0, 0.0) - ly * gr) * invR;
+        gly = (vec3(0.0, 1.0, 0.0) - ly * gr) * invSR;
     }
 
     vec3 gpl = dlDrXZ * gr + pv.y * gly;
@@ -1143,9 +1086,7 @@ void main() {
     vec2 relPx = px - uCenterPx;
     float minDim = min(res.x, res.y);
     float effZoom = uEffZoom;
-    float farSpan = uFarSpan;
     float farBlend = uFarBlend;
-    vec3 tintMul = uTintMul;
     float camDist = uCamDist;
     float closePlunge = uClosePlunge;
     float horizonDive = uHorizonDive;
@@ -1180,30 +1121,16 @@ void main() {
     float camRk0 = uKsInfo.y;
     float mKS = uKsInfo.z;
     float aKS = uKsInfo.w;
-    float rPlus = mKS + sqrt(max(mKS * mKS - aKS * aKS, 0.0));
-    float rMinus = mKS - sqrt(max(mKS * mKS - aKS * aKS, 0.0));
+    float rPlus = uKsRadii.x;
+    float rMinus = uKsRadii.y;
+    float rPlusHit = uKsRadii.z;
 
     // Exact 4D orthonormal observer tetrad contraction: k^mu = e0 - (n_x e1 + n_y e2 + n_z e3)
     vec4 k4 = uKsE0 - nLoc.x * uKsE1 - nLoc.y * uKsE2 - nLoc.z * uKsE3;
 
-    // Evaluate Kerr-Schild covector l_c at camera center for exact covariant p_mu = g_{mu nu} k^nu
-    float aC = -aKS;
-    float a2C = max(aKS * aKS, 1.0e-5);
-    float rSqC = dot(camPos, camPos);
-    float qC = rSqC - a2C;
-    float discC = sqrt(qC * qC + 4.0 * a2C * camPos.y * camPos.y + 1.0e-6);
-    float r2C = (qC < 0.0)
-        ? (2.0 * a2C * camPos.y * camPos.y) / max(discC - qC, 1.0e-7)
-        : 0.5 * (qC + discC);
-    float rC = camSide * sqrt(max(r2C, 0.0));
-    float denomSC = r2C * r2C + a2C * camPos.y * camPos.y + 1.0e-5;
-    float Hc = mKS * (r2C * rC) / denomSC;
-    float syC = (camPos.y * camSide >= 0.0) ? 1.0 : -1.0;
-    vec3 lc = vec3(
-        (rC * camPos.x + aC * camPos.z) / (r2C + a2C),
-        syC * sqrt(max((discC - qC) / (2.0 * a2C), 0.0)),
-        (rC * camPos.z - aC * camPos.x) / (r2C + a2C)
-    );
+    // Precomputed Kerr-Schild covector l_c and H_c at camera center (uniform across all pixels)
+    vec3 lc = uKsLcH.xyz;
+    float Hc = uKsLcH.w;
 
     float lDotK = k4.x + dot(k4.yzw, lc);
     float Econst = -(-k4.x + 2.0 * Hc * lDotK);
@@ -1231,15 +1158,61 @@ void main() {
     float antiBounceVis = smoothstep(0.02, 0.35, -camPos.y);
     float extRingFade = (camSide > 0.0) ? smoothstep(1.25, 2.80, camRk0) : 0.0;
     bool extHorizonGate = (camSide > 0.0 && camRk0 > rPlus + 0.015);
-    float tFlow = mod(uTime * 0.55, 62.831853);
-    float rExit = max(uDiskROut + 2.5, (camDist <= 26.0) ? camDist * 1.06 : camDist * 1.05);
+    float tFlow = uKsRadii.w;
+    float rExit = uRExit;
 
     vec3 lastU = rdEye;
     float lastPNorm = 1.0;
 
-    float bSkip = uDiskROut + 2.2;
-    if (!(camSide > 0.0 && camDist > bSkip && h2 > bSkip * bSkip)) {
-        for (int i = 0; i < 64; i++) {
+    float rSim = uDiskROut + 1.0;
+    float rSim2 = rSim * rSim;
+    // Epstein & Shapiro (1980) 2PN weak-field Kerr deflection fast-path for exterior rays far from photon shell (b > 10.2 = 20.4M)
+    float bWeak = 10.2;
+    bool useWeak2PN = (camSide > 0.0 && camDist > bWeak && h2 > bWeak * bWeak);
+    if (useWeak2PN) {
+        float b = sqrt(max(h2, 1.0));
+        minR = b;
+        float mG = mKS;
+        vec3 bVec = camPos - rdEye * dot(camPos, rdEye);
+        vec3 bHat = bVec / max(b, 1.0e-4);
+        float cosStart = clamp(-dot(camPos, rdEye) / max(camDist, 1.0), -1.0, 1.0);
+        float pathFrac = 0.5 * (1.0 + cosStart);
+        float alpha2PN = ((4.0 * mG) / b + (11.78097 * mG * mG) / max(h2, 1.0) - (4.0 * aKS * mG * spinProj) / max(h2, 1.0)) * pathFrac;
+        lastU = normalize(rdEye - bHat * alpha2PN);
+        if (b < uDiskROut && abs(rdEye.y) > 0.012 && (camPos.y * rdEye.y < 0.0)) {
+            float tHit = -camPos.y / rdEye.y;
+            if (tHit > 0.0) {
+                vec3 hRaw = camPos + rdEye * tHit;
+                float hr = length(hRaw.xz);
+                if (hr >= 1.08 && hr <= uDiskROut) {
+                    vec3 hit = hRaw - bHat * (clamp(2.0 * mG / max(hr, 1.5), 0.0, 0.30) * max(tHit - dot(-camPos, rdEye), 0.0) * 0.45);
+                    vec4 ds = sampleDisk(hit, rdEye, 0, connImpactXZ, connAct, plungeMix, alpha2PN, farBlend);
+                    if (ds.a > 0.001) {
+                        diskAcc += ds.rgb;
+                        trans *= (1.0 - ds.a);
+                    }
+                }
+            }
+        }
+        escaped = true;
+    } else if (!(camSide > 0.0 && camDist > rSim && h2 > rSim2)) {
+        // Skip empty near-flat exterior transit straight to bounding sphere r = rSim
+        if (camSide > 0.0 && camDist > rSim + 0.5) {
+            float tClos = -dot(pos, rdEye);
+            float halfChord = sqrt(max(rSim2 - h2, 0.0));
+            float tEnt = max(0.0, tClos - halfChord);
+            if (tEnt > 0.2) {
+                pos += rdEye * tEnt;
+            }
+        }
+        float rExit2 = (camSide > 0.0 && camDist > rSim) ? (rSim + 0.6) * (rSim + 0.6) : rExit * rExit;
+        bool doRing = (ringVis > 0.005);
+        bool doCauchy = (cauchyVis > 0.005);
+        bool doBounce = (antiBounceVis > 0.005);
+        float ringOuter2 = (aKS + 0.24) * (aKS + 0.24);
+        float rMinusStop = rMinus + 0.16;
+
+        for (int i = 0; i < 48; i++) {
             vec3 u;
             vec3 g;
             float rk;
@@ -1248,40 +1221,56 @@ void main() {
             vec3 lVec;
             evalKsField(pos, pv, side, Econst, mKS, aKS, u, g, rk, Hks, S, lVec);
 
-            float pNorm = max(length(pv), 1.0e-4);
+            float pNorm2 = dot(pv, pv);
+            float pNorm = sqrt(max(pNorm2, 1.0e-8));
             lastPNorm = pNorm;
             lastU = u;
-            float uMag = length(u) + 1.0e-4;
-            float R = length(pos);
+            float uMag2 = dot(u, u) + 1.0e-8;
+            float invUMag = inversesqrt(uMag2);
+            float uMag = uMag2 * invUMag;
+            float R2 = dot(pos, pos);
+            float R = sqrt(max(R2, 1.0e-8));
             float rAbs = abs(rk);
             minR = min(minR, R);
-            float rho = length(pos.xz);
 
-            if (extHorizonGate && rk <= rPlus * 0.99) {
+            if (extHorizonGate && rk <= rPlusHit) {
+                hitHorizon = true;
+                break;
+            }
+            // Early termination for horizon-pileup trapped rays in ingoing KS (pure obsidian shadow)
+            if (side > 0.0 && pNorm2 > 46.24 && rk > rMinusStop && (extHorizonGate || dot(pos, u) > -0.08)) {
                 hitHorizon = true;
                 break;
             }
 
             // Volumetric 3D Spinning Kerr Ringularity torus at rho = aKS, y = 0
-            if (ringVis > 0.005 && abs(pos.y) < 0.24 && abs(rho - aKS) < 0.24) {
-                float dTorus = sqrt((rho - aKS) * (rho - aKS) + pos.y * pos.y);
-                float coreF = exp(-(dTorus * dTorus) / (0.020 * 0.020));
-                float haloF = exp(-(dTorus * dTorus) / (0.062 * 0.062));
-                float angR = atan(pos.z, pos.x);
-                float beam = clamp(1.0 + 0.56 * ((pos.z * k4.y - pos.x * k4.w) / max(rho, 1.0e-3)), 0.42, 1.88);
-                float swirlF = 0.72 + 0.28 * sin(angR * 5.0 - tFlow * 2.0 + dTorus * 22.0);
-                vec3 ringTint = mix(vec3(0.46, 0.85, 1.24), vec3(1.00, 0.88, 0.66), clamp(beam - 0.45, 0.0, 1.0));
-                vec3 ringCol = vec3(1.03, 0.99, 1.05) * (coreF * 0.55 * beam)
-                             + ringTint * (haloF * 0.22 * swirlF * beam);
-                diskAcc += trans * ringCol * (ringVis * w);
-                trans *= (1.0 - clamp((coreF * 0.32 + haloF * 0.08) * ringVis, 0.0, 0.48));
+            if (doRing && abs(pos.y) < 0.24) {
+                float rho2 = pos.x * pos.x + pos.z * pos.z;
+                if (rho2 < ringOuter2) {
+                    float rho = sqrt(rho2);
+                    if (abs(rho - aKS) < 0.24) {
+                        float dTorus2 = (rho - aKS) * (rho - aKS) + pos.y * pos.y;
+                        float dTorus = sqrt(dTorus2);
+                        float coreF = exp(-dTorus2 * 2500.0);
+                        float haloF = exp(-dTorus2 * 260.15);
+                        float angR = atan(pos.z, pos.x);
+                        float beam = clamp(1.0 + 0.56 * ((pos.z * k4.y - pos.x * k4.w) / max(rho, 1.0e-3)), 0.42, 1.88);
+                        float swirlF = 0.72 + 0.28 * sin(angR * 5.0 - tFlow * 2.0 + dTorus * 22.0);
+                        vec3 ringTint = mix(vec3(0.46, 0.85, 1.24), vec3(1.00, 0.88, 0.66), clamp(beam - 0.45, 0.0, 1.0));
+                        vec3 ringCol = vec3(1.03, 0.99, 1.05) * (coreF * 0.55 * beam)
+                                     + ringTint * (haloF * 0.22 * swirlF * beam);
+                        diskAcc += trans * ringCol * (ringVis * w);
+                        trans *= (1.0 - clamp((coreF * 0.32 + haloF * 0.08) * ringVis, 0.0, 0.48));
+                    }
+                }
             }
 
             // Physical Cauchy horizon r- Blue-Sheet shock sheath (C^inf gaussian, zero hard rk cutoff)
-            if (cauchyVis > 0.005 && side > 0.0) {
-                float dC = (rk - rMinus) / 0.048;
-                if (dC * dC < 12.0) {
-                    float nearC = exp(-dC * dC);
+            if (doCauchy && side > 0.0) {
+                float dC = (rk - rMinus) * 20.83333;
+                float dC2 = dC * dC;
+                if (dC2 < 12.0) {
+                    float nearC = exp(-dC2);
                     float angC = atan(pos.z, pos.x);
                     float sheetTex = 0.65 + 0.35 * sin(angC * 3.0 + pos.y * 7.0 - tFlow * 1.4);
                     float bsProxy = clamp(abs(S) - abs(Econst), 0.0, 4.0);
@@ -1291,7 +1280,7 @@ void main() {
             }
 
             // Repulsive negative-mass antiverse bounce outflow streams (r < 0)
-            if (antiBounceVis > 0.005 && side < 0.0 && R > 0.14 && R < 1.35) {
+            if (doBounce && side < 0.0 && R2 > 0.0196 && R2 < 1.8225) {
                 float angA = atan(pos.z, pos.x);
                 float rayTex = pow(clamp(0.5 + 0.5 * sin(angA * 6.0 + pos.y * 7.0 - tFlow * 1.5), 0.0, 1.0), 2.0);
                 float bounceE = exp(-R * 2.1) * smoothstep(0.14, 0.42, R) * rayTex * 0.024 * antiBounceVis;
@@ -1299,18 +1288,19 @@ void main() {
             }
 
             // C^inf curvature-bounded adaptive step size
-            float gMag = length(g) + 1.0e-4;
-            float outW = smoothstep(1.2, 3.6, R) * smoothstep(-0.1, 0.35, dot(pos, u) / max(R * uMag, 1.0e-4));
-            float farB = smoothstep(3.5, 10.0, rAbs) * 0.085;
-            float extB = ((camSide > 0.0) ? smoothstep(rPlus, 1.65, rk) * 0.085 : smoothstep(0.45, 1.6, R) * 0.12) + farB;
-            float stepArc = mix(0.095 + extB, 0.36, outW) * max(rAbs, 0.28);
-            float dt = clamp(min(stepArc / max(uMag, 0.15), 0.20 / max(gMag, 0.20)), 0.008, 2.8);
+            float gMag = sqrt(dot(g, g) + 1.0e-8);
+            float outW = smoothstep(1.2, 3.6, R) * smoothstep(-0.1, 0.35, dot(pos, u) * invUMag / max(R, 1.0e-4));
+            float farB = smoothstep(3.0, 8.5, rAbs) * 0.14;
+            float extB = ((camSide > 0.0) ? smoothstep(rPlus, 1.65, rk) * 0.12 : smoothstep(0.45, 1.6, R) * 0.14) + farB;
+            float stepArc = mix(0.13 + extB, 0.52, outW) * max(rAbs, 0.28);
+            float dt = clamp(min(stepArc / max(uMag, 0.15), 0.25 / max(gMag, 0.20)), 0.012, 3.2);
 
             // Symplectic Euler covector advance preserving H(x, p) == 0
             vec3 nextPv = pv + dt * g;
-            float nextPN = length(nextPv);
+            float nextPN2 = dot(nextPv, nextPv);
+            float nextPN = sqrt(max(nextPN2, 1.0e-8));
             if (nextPN > 32.0) {
-                float scClamp = 32.0 / max(nextPN, 1.0e-4);
+                float scClamp = 32.0 / nextPN;
                 nextPv *= scClamp;
                 Econst *= scClamp;
                 nextPN = 32.0;
@@ -1331,7 +1321,7 @@ void main() {
                 if (side > 0.0 && hr >= 1.08) {
                     if (hr <= uDiskROut && crossCount < 2) {
                         vec3 hitDir = normalize(nextU);
-                        vec4 ds = sampleDisk(hit, hitDir, crossCount, tintMul, connImpactXZ, connAct, plungeMix, bendAcc, farBlend);
+                        vec4 ds = sampleDisk(hit, hitDir, crossCount, connImpactXZ, connAct, plungeMix, bendAcc, farBlend);
                         if (ds.a > 0.001) {
                             float innerAtten = mix(smoothstep(1.14, 1.54, hr), smoothstep(1.42, 1.62, hr), farBlend);
                             float bsShift = clamp((nextPN - 1.08) * 0.42, 0.0, 0.62) * (1.0 - extRingFade);
@@ -1359,11 +1349,11 @@ void main() {
                 if (hr < aKS * 0.98) {
                     side = -side;
                 }
-                if (ringVis > 0.005) {
+                if (doRing) {
                     float dCross = abs(hr - aKS);
                     if (dCross < 0.20) {
-                        float rCore = exp(-(dCross * dCross) / (0.024 * 0.024));
-                        float rHalo = exp(-(dCross * dCross) / (0.078 * 0.078));
+                        float rCore = exp(-(dCross * dCross) * 1736.1);
+                        float rHalo = exp(-(dCross * dCross) * 164.37);
                         float beamR = clamp(1.0 + 0.56 * ((hit.z * k4.y - hit.x * k4.w) / max(hr, 1.0e-3)), 0.42, 1.88);
                         vec3 rcTint = mix(vec3(0.48, 0.86, 1.26), vec3(1.00, 0.90, 0.68), clamp(beamR - 0.45, 0.0, 1.0));
                         vec3 rcCol = vec3(1.05, 1.02, 1.08) * (rCore * 1.05 * beamR)
@@ -1374,10 +1364,19 @@ void main() {
                 }
             }
 
-            float nR = length(nextPos);
-            if (nR > rExit && dot(nextPos, nextU) > 0.0) {
+            float nR2 = dot(nextPos, nextPos);
+            if (nR2 > rExit2 && dot(nextPos, nextU) > 0.0) {
                 pos = nextPos;
                 pv = nextPv;
+                if (camSide > 0.0 && camDist > rSim) {
+                    float nR = sqrt(max(nR2, 1.0));
+                    vec3 uHat = normalize(nextU);
+                    vec3 bV = pos - uHat * dot(pos, uHat);
+                    float b2 = max(dot(bV, bV), 1.0);
+                    float bLen = sqrt(b2);
+                    float tail = (2.0 * mKS / b2) * max(1.0 - dot(pos, uHat) / nR, 0.0);
+                    lastU = normalize(uHat - (bV / bLen) * tail);
+                }
                 escaped = true;
                 break;
             }
@@ -1424,7 +1423,7 @@ void main() {
             float ghostVis = smoothstep(0.06, 0.30, trans);
             float phFarEase = mix(0.70, 1.0, smoothstep(0.8, 2.6, effZoom));
             float phTotal = (phExt * 1.32 + bendCaustic) * (1.0 + 0.85 * horizonDive) + (ein2Ext + bendSub2) * (1.0 + 0.55 * horizonDive) * ghostVis;
-            diskAcc += trans * tintMul * phCol * (phTotal * phFarEase * ringSide * ringCaustic * w);
+            diskAcc += trans * phCol * (phTotal * phFarEase * ringSide * ringCaustic * w);
 
             float coronaProximity = closePlunge * smoothstep(3.2, 1.45, minR) * shadowGate * extRingFade;
             float coronaMask = exp(-max(minR - critR, 0.0) * 0.82);
@@ -1523,14 +1522,18 @@ void main() {
     linearOut += sheetCol * (clamp(cauchyDwell * 0.50, 0.0, 1.20) * cauchyVis * w);
 
     if (connAct > 0.001 && px.x >= uWispBBox.x && px.x <= uWispBBox.z && px.y >= uWispBBox.y && px.y <= uWispBBox.w) {
-        vec3 wisp = evalTidalWisp(px, uConnPos, uWispP1, uWispP2, uWispP3, clamp(effZoom, 0.15, 5.0), tintMul, uConnRange);
+        vec3 wisp = evalTidalWisp(px, uConnPos, uWispP1, uWispP2, uWispP3, clamp(effZoom, 0.15, 5.0), uConnRange);
         float shadowBlock = hitHorizon ? 0.15 : 1.0;
         linearOut += wisp * shadowBlock * connAct;
     }
 
-    vec3 desktopRaw = texture(uTex, sampUv(vTexCoord)).rgb;
     vec3 hdrPacked = packHdr(linearOut);
-    fragColor = vec4(mix(desktopRaw, hdrPacked, smoothstep(0.0, 0.08, w)), 1.0);
+    if (w < 0.08) {
+        vec3 desktopRaw = texture(uTex, sampUv(vTexCoord)).rgb;
+        fragColor = vec4(mix(desktopRaw, hdrPacked, smoothstep(0.0, 0.08, w)), 1.0);
+    } else {
+        fragColor = vec4(hdrPacked, 1.0);
+    }
 }
 )";
 
@@ -1864,17 +1867,12 @@ bool Renderer::compilePrograms() {
     geoTime_ = glGetUniformLocation(progGeo_, "uTime");
     geoWarp_ = glGetUniformLocation(progGeo_, "uWarp");
     geoTilt_ = glGetUniformLocation(progGeo_, "uTiltRad");
-    geoZoom_ = glGetUniformLocation(progGeo_, "uZoom");
-    geoTint_ = glGetUniformLocation(progGeo_, "uTint");
     geoFlipY_ = glGetUniformLocation(progGeo_, "uFlipY");
     geoConnPos_ = glGetUniformLocation(progGeo_, "uConnPos");
-    geoConnActive_ = glGetUniformLocation(progGeo_, "uConnActive");
     geoConnRange_ = glGetUniformLocation(progGeo_, "uConnRange");
 
     geoInvHalfMinDim_ = glGetUniformLocation(progGeo_, "uInvHalfMinDim");
-    geoTintMul_ = glGetUniformLocation(progGeo_, "uTintMul");
     geoEffZoom_ = glGetUniformLocation(progGeo_, "uEffZoom");
-    geoFarSpan_ = glGetUniformLocation(progGeo_, "uFarSpan");
     geoFarBlend_ = glGetUniformLocation(progGeo_, "uFarBlend");
     geoCamDist_ = glGetUniformLocation(progGeo_, "uCamDist");
     geoTiltCS_ = glGetUniformLocation(progGeo_, "uTiltCS");
@@ -1893,21 +1891,14 @@ bool Renderer::compilePrograms() {
     geoBObs_ = glGetUniformLocation(progGeo_, "uBObs");
     geoGamObs_ = glGetUniformLocation(progGeo_, "uGamObs");
     geoVcam_ = glGetUniformLocation(progGeo_, "uVcam");
-    geoLapse0_ = glGetUniformLocation(progGeo_, "uLapse0");
-    geoSpinY_ = glGetUniformLocation(progGeo_, "uSpinY");
-    geoRsExtHit_ = glGetUniformLocation(progGeo_, "uRsExtHit");
-    geoRSingKill_ = glGetUniformLocation(progGeo_, "uRSingKill");
     geoRExit_ = glGetUniformLocation(progGeo_, "uRExit");
     geoDiskROut_ = glGetUniformLocation(progGeo_, "uDiskROut");
     geoSky3DBlend_ = glGetUniformLocation(progGeo_, "uSky3DBlend");
     geoDesktopDiveFade_ = glGetUniformLocation(progGeo_, "uDesktopDiveFade");
     geoEin2DFade_ = glGetUniformLocation(progGeo_, "uEin2DFade");
     geoStarPxScale_ = glGetUniformLocation(progGeo_, "uStarPxScale");
-    geoSingBlackout_ = glGetUniformLocation(progGeo_, "uSingBlackout");
     geoConnAct_ = glGetUniformLocation(progGeo_, "uConnAct");
     geoConnImpactXZ_ = glGetUniformLocation(progGeo_, "uConnImpactXZ");
-    geoConnDiskPx_ = glGetUniformLocation(progGeo_, "uConnDiskPx");
-    geoConnDiskVel_ = glGetUniformLocation(progGeo_, "uConnDiskVel");
     geoWispP1_ = glGetUniformLocation(progGeo_, "uWispP1");
     geoWispP2_ = glGetUniformLocation(progGeo_, "uWispP2");
     geoWispP3_ = glGetUniformLocation(progGeo_, "uWispP3");
@@ -1917,6 +1908,8 @@ bool Renderer::compilePrograms() {
     geoKsE2_ = glGetUniformLocation(progGeo_, "uKsE2");
     geoKsE3_ = glGetUniformLocation(progGeo_, "uKsE3");
     geoKsInfo_ = glGetUniformLocation(progGeo_, "uKsInfo");
+    geoKsLcH_ = glGetUniformLocation(progGeo_, "uKsLcH");
+    geoKsRadii_ = glGetUniformLocation(progGeo_, "uKsRadii");
 
     fbItemSize_ = glGetUniformLocation(progFallback_, "uItemSize");
     fbBg_ = glGetUniformLocation(progFallback_, "uBg");
@@ -1938,6 +1931,8 @@ bool Renderer::compilePrograms() {
     compBloom0_ = glGetUniformLocation(progComposite_, "uBloom0");
     compBloom2_ = glGetUniformLocation(progComposite_, "uBloom2");
     compPxSize_ = glGetUniformLocation(progComposite_, "uPxSize");
+    compSceneTexel_ = glGetUniformLocation(progComposite_, "uSceneTexel");
+    compSharpen_ = glGetUniformLocation(progComposite_, "uSharpen");
     compTime_ = glGetUniformLocation(progComposite_, "uTime");
     compWarp_ = glGetUniformLocation(progComposite_, "uWarp");
     compZoom_ = glGetUniformLocation(progComposite_, "uZoom");
@@ -1966,21 +1961,25 @@ void Renderer::ensureDesktopFbo(int w, int h) {
     desktopStaticBaked_ = false;
 }
 
-void Renderer::ensureHdrFbos(int w, int h) {
-    int tw0 = std::max(4, w >> 2);
-    int th0 = std::max(4, h >> 2);
-    if (sceneFbo_ && sceneTex_ && bloomW_[0] == tw0 && bloomH_[0] == th0) return;
+void Renderer::ensureHdrFbos(int sceneW, int sceneH) {
+    sceneW = std::max(16, sceneW);
+    sceneH = std::max(16, sceneH);
+    int tw0 = std::max(4, sceneW >> 2);
+    int th0 = std::max(4, sceneH >> 2);
+    if (sceneFbo_ && sceneTex_ && sceneW_ == sceneW && sceneH_ == sceneH && bloomW_[0] == tw0 && bloomH_[0] == th0) return;
 
+    sceneW_ = sceneW;
+    sceneH_ = sceneH;
     if (!sceneTex_) sceneTex_ = makeTexture();
     glBindTexture(GL_TEXTURE_2D, sceneTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sceneW_, sceneH_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     if (!sceneFbo_) glGenFramebuffers(1, &sceneFbo_);
     glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex_, 0);
 
     for (int i = 0; i < kBloomLevels; i++) {
-        bloomW_[i] = std::max(4, w >> (i + 2));
-        bloomH_[i] = std::max(4, h >> (i + 2));
+        bloomW_[i] = std::max(4, sceneW_ >> (i + 2));
+        bloomH_[i] = std::max(4, sceneH_ >> (i + 2));
         if (!bloomTexs_[i]) bloomTexs_[i] = makeTexture();
         glBindTexture(GL_TEXTURE_2D, bloomTexs_[i]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, bloomW_[i], bloomH_[i], 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -1998,13 +1997,19 @@ void Renderer::resize(int physW, int physH) {
     if (physW == physW_ && physH == physH_) return;
     physW_ = physW;
     physH_ = physH;
-    wl_egl_window_resize(eglWin_, physW_, physH_, 0, 0);
+    if (eglWin_) {
+        wl_egl_window_resize(eglWin_, physW_, physH_, 0, 0);
+    }
     ensureDesktopFbo(physW_, physH_);
-    ensureHdrFbos(physW_, physH_);
+    // HDR scene/bloom FBOs resize lazily inside renderHdrComposite() using params.renderScale
+    tetherCache_.valid = false;
 }
 
 void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy, GLuint targetFbo) {
-    ensureHdrFbos(physW_, physH_);
+    float rScale = std::max(0.35f, std::min(1.0f, params.renderScale));
+    int targetSceneW = std::max(16, static_cast<int>(std::llround(physW_ * rScale)));
+    int targetSceneH = std::max(16, static_cast<int>(std::llround(physH_ * rScale)));
+    ensureHdrFbos(targetSceneW, targetSceneH);
 
     auto clampF = [](float v, float lo, float hi) { return std::max(lo, std::min(hi, v)); };
     auto smoothstepF = [&](float e0, float e1, float x) -> float {
@@ -2032,10 +2037,6 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     float effZoom = clampF(rawZoom, 0.015f, 1.0e8f);
     float farSpan = 1.0f - smoothstepF(1.65f, 3.80f, effZoom);
     float farBlend = 0.36f * (1.0f - smoothstepF(2.20f, 4.10f, effZoom));
-
-    float tintMulR = 1.0f;
-    float tintMulG = 1.0f;
-    float tintMulB = 1.0f;
 
     float zClose = std::log(std::max(effZoom, 1.0f));
     float camDistExt = (effZoom <= 1.0f)
@@ -2211,24 +2212,50 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
 
     float diskROut = mixF(11.80f, 15.20f, clampF(farBlend * 2.8f, 0.0f, 1.0f));
     float rsExtHit = mixF(0.35f, 1.02f, w);
-    float rSingKill = std::min(0.22f, camDist * 0.32f);
     float rExit = std::max(diskROut + 2.5f, (camDistExt <= 26.0f) ? camDistExt * 1.06f : camDistExt * 1.05f);
     float lapse0 = std::sqrt(std::max(1.0f - gravStrength / std::max(camDist, 1.02f), 0.04f));
     float spinY = -mixF(0.28f, 0.42f, farSpan) * gravStrength * gravStrength;
+    double rPlusD = mKS + std::sqrt(std::max(mKS * mKS - aKS * aKS, 0.0));
+    double rMinusD = mKS - std::sqrt(std::max(mKS * mKS - aKS * aKS, 0.0));
+    float tFlow = std::fmod(params.bhTime * 0.55f, 62.831853f);
 
     float sky3DBlend = smoothstepF(5.50f, 2.80f, camDistSigned);
     float desktopDiveFade = 1.0f - smoothstepF(1.10f, 2.40f, effZoom);
     float ein2DFade = 1.0f - smoothstepF(1.00f, 1.45f, effZoom);
     float starPxScale = std::pow(clampF(effZoom, 0.05f, 18.0f), -0.58f);
-    float singBlackout = 1.0f;
 
-    float connAct = (params.connActive && params.connStrength > 0.01f && w > 0.02f) ? params.connStrength * w * smoothstepF(3.20f, 5.50f, camDistExt) : 0.0f;
+    bool rangeVisible = (params.connEnd > params.connStart) && (params.connEnd >= -0.02f) && (params.connStart <= 1.02f);
+    float connAct = (params.connActive && rangeVisible && params.connStrength > 0.01f && w > 0.02f)
+        ? params.connStrength * w * smoothstepF(3.20f, 5.50f, camDistExt)
+        : 0.0f;
     float connImpX = 0.0f, connImpZ = 0.0f;
-    float connDiskPxX = cx, connDiskPxY = cy;
-    float connDiskVelX = -ct, connDiskVelY = st;
     float wispP1X = cx, wispP1Y = cy, wispP2X = cx, wispP2Y = cy, wispP3X = cx, wispP3Y = cy;
     float bboxMinX = 0.0f, bboxMinY = 0.0f, bboxMaxX = -1.0f, bboxMaxY = -1.0f;
     if (connAct > 0.001f) {
+        bool cacheHit = tetherCache_.valid
+            && std::fabs(tetherCache_.connX - params.connX) < 0.1f
+            && std::fabs(tetherCache_.connY - params.connY) < 0.1f
+            && std::fabs(tetherCache_.cx - cx) < 0.1f
+            && std::fabs(tetherCache_.cy - cy) < 0.1f
+            && std::fabs(tetherCache_.zoom - effZoom) < 1e-4f * std::max(1.0f, effZoom)
+            && std::fabs(tetherCache_.tilt - params.bhTilt) < 1e-4f
+            && std::fabs(tetherCache_.warp - w) < 1e-4f
+            && std::fabs(tetherCache_.logW - resX) < 0.5f
+            && std::fabs(tetherCache_.logH - resY) < 0.5f;
+        if (cacheHit) {
+            connImpX = tetherCache_.impX;
+            connImpZ = tetherCache_.impZ;
+            wispP1X = tetherCache_.p1x;
+            wispP1Y = tetherCache_.p1y;
+            wispP2X = tetherCache_.p2x;
+            wispP2Y = tetherCache_.p2y;
+            wispP3X = tetherCache_.p3x;
+            wispP3Y = tetherCache_.p3y;
+            bboxMinX = tetherCache_.bbMinX;
+            bboxMinY = tetherCache_.bbMinY;
+            bboxMaxX = tetherCache_.bbMaxX;
+            bboxMaxY = tetherCache_.bbMaxY;
+        } else {
         auto evalKerrCpu = [&](V3 p, V3 v, float r2, float r) -> V3 {
             V3 L = cross3(p, v);
             float invR2 = 1.0f / std::max(r2, 1e-4f);
@@ -2399,7 +2426,6 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
         projectGeodesic(sampleRoche3D(1.0f / 3.0f), q1x, q1y);
         projectGeodesic(sampleRoche3D(2.0f / 3.0f), q2x, q2y);
         projectGeodesic(sampleRoche3D(1.0f), q3x, q3y);
-        projectGeodesic({connImpX, 0.0f, connImpZ}, connDiskPxX, connDiskPxY);
 
         wispP1X = (-5.0f * params.connX + 18.0f * q1x - 9.0f * q2x + 2.0f * q3x) / 6.0f;
         wispP1Y = (-5.0f * params.connY + 18.0f * q1y - 9.0f * q2y + 2.0f * q3y) / 6.0f;
@@ -2408,22 +2434,27 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
         wispP3X = q3x;
         wispP3Y = q3y;
 
-        float dvx = q3x - connDiskPxX;
-        float dvy = q3y - connDiskPxY;
-        float dvl = std::max(std::hypot(dvx, dvy), 1e-6f);
-        connDiskVelX = dvx / dvl;
-        connDiskVelY = dvy / dvl;
-
         float pad = 56.0f * clampF(effZoom, 0.15f, 5.0f);
         bboxMinX = std::min({params.connX, wispP1X, wispP2X, wispP3X}) - pad;
         bboxMinY = std::min({params.connY, wispP1Y, wispP2Y, wispP3Y}) - pad;
         bboxMaxX = std::max({params.connX, wispP1X, wispP2X, wispP3X}) + pad;
         bboxMaxY = std::max({params.connY, wispP1Y, wispP2Y, wispP3Y}) + pad;
+
+        tetherCache_ = {
+            true,
+            params.connX, params.connY, cx, cy,
+            effZoom, params.bhTilt, w,
+            resX, resY,
+            connImpX, connImpZ,
+            wispP1X, wispP1Y, wispP2X, wispP2Y, wispP3X, wispP3Y,
+            bboxMinX, bboxMinY, bboxMaxX, bboxMaxY
+        };
+        }
     }
 
     glDisable(GL_BLEND);
     glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
-    glViewport(0, 0, physW_, physH_);
+    glViewport(0, 0, sceneW_, sceneH_);
     glUseProgram(progGeo_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, desktopTex_);
@@ -2433,17 +2464,12 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     glUniform1f(geoTime_, params.bhTime);
     glUniform1f(geoWarp_, params.warpProgress);
     glUniform1f(geoTilt_, params.bhTilt);
-    glUniform1f(geoZoom_, params.bhZoom);
-    glUniform3f(geoTint_, params.fgCol.r, params.fgCol.g, params.fgCol.b);
     glUniform1i(geoFlipY_, 1);
     glUniform2f(geoConnPos_, params.connX, params.connY);
-    glUniform1f(geoConnActive_, params.connActive ? params.connStrength : 0.0f);
     glUniform2f(geoConnRange_, params.connStart, params.connEnd);
 
     glUniform1f(geoInvHalfMinDim_, invHalfMinDim);
-    glUniform3f(geoTintMul_, tintMulR, tintMulG, tintMulB);
     glUniform1f(geoEffZoom_, effZoom);
-    glUniform1f(geoFarSpan_, farSpan);
     glUniform1f(geoFarBlend_, farBlend);
     glUniform1f(geoCamDist_, camDist);
     glUniform2f(geoTiltCS_, ct, st);
@@ -2462,21 +2488,14 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     glUniform1f(geoBObs_, bObs);
     glUniform1f(geoGamObs_, gamObs);
     glUniform3f(geoVcam_, Vcam.x, Vcam.y, Vcam.z);
-    glUniform1f(geoLapse0_, lapse0);
-    glUniform1f(geoSpinY_, spinY);
-    glUniform1f(geoRsExtHit_, rsExtHit);
-    glUniform1f(geoRSingKill_, rSingKill);
     glUniform1f(geoRExit_, rExit);
     glUniform1f(geoDiskROut_, diskROut);
     glUniform1f(geoSky3DBlend_, sky3DBlend);
     glUniform1f(geoDesktopDiveFade_, desktopDiveFade);
     glUniform1f(geoEin2DFade_, ein2DFade);
     glUniform1f(geoStarPxScale_, starPxScale);
-    glUniform1f(geoSingBlackout_, singBlackout);
     glUniform1f(geoConnAct_, connAct);
     glUniform2f(geoConnImpactXZ_, connImpX, connImpZ);
-    glUniform2f(geoConnDiskPx_, connDiskPxX, connDiskPxY);
-    glUniform2f(geoConnDiskVel_, connDiskVelX, connDiskVelY);
     glUniform2f(geoWispP1_, wispP1X, wispP1Y);
     glUniform2f(geoWispP2_, wispP2X, wispP2Y);
     glUniform2f(geoWispP3_, wispP3X, wispP3Y);
@@ -2486,6 +2505,8 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     glUniform4f(geoKsE2_, static_cast<float>(e2[0]), static_cast<float>(e2[1]), static_cast<float>(e2[2]), static_cast<float>(e2[3]));
     glUniform4f(geoKsE3_, static_cast<float>(e3[0]), static_cast<float>(e3[1]), static_cast<float>(e3[2]), static_cast<float>(e3[3]));
     glUniform4f(geoKsInfo_, camSide, static_cast<float>(camRk0), static_cast<float>(mKS), static_cast<float>(aKS));
+    glUniform4f(geoKsLcH_, static_cast<float>(lcD[0]), static_cast<float>(lcD[1]), static_cast<float>(lcD[2]), static_cast<float>(Hc));
+    glUniform4f(geoKsRadii_, static_cast<float>(rPlusD), static_cast<float>(rMinusD), static_cast<float>(rPlusD * 0.99), tFlow);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     if (params.warpProgress > 0.001f) {
@@ -2497,8 +2518,8 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
             glViewport(0, 0, bloomW_[i], bloomH_[i]);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, (i == 0) ? sceneTex_ : bloomTexs_[i - 1]);
-            int sw = (i == 0) ? physW_ : bloomW_[i - 1];
-            int sh = (i == 0) ? physH_ : bloomH_[i - 1];
+            int sw = (i == 0) ? sceneW_ : bloomW_[i - 1];
+            int sh = (i == 0) ? sceneH_ : bloomH_[i - 1];
             glUniform1i(bdTex_, 0);
             glUniform2f(bdTexel_, 1.0f / static_cast<float>(sw), 1.0f / static_cast<float>(sh));
             glUniform1i(bdExtract_, (i == 0) ? 1 : 0);
@@ -2535,6 +2556,9 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     glBindTexture(GL_TEXTURE_2D, bloomTexs_[2]);
     glUniform1i(compBloom2_, 2);
     glUniform2f(compPxSize_, static_cast<float>(physW_), static_cast<float>(physH_));
+    glUniform2f(compSceneTexel_, 1.0f / static_cast<float>(sceneW_), 1.0f / static_cast<float>(sceneH_));
+    float sharpenAmt = (rScale < 0.99f) ? clampF((1.0f - rScale) * 1.15f, 0.0f, 0.65f) : 0.0f;
+    glUniform1f(compSharpen_, sharpenAmt);
     glUniform1f(compTime_, params.bhTime);
     glUniform1f(compWarp_, params.warpProgress);
     glUniform1f(compZoom_, params.bhZoom);
@@ -2579,16 +2603,23 @@ bool Renderer::loadWallpaper(const std::string& path) {
     return true;
 }
 
-void Renderer::uploadUiSurface(const uint8_t* data, int w, int h) {
+void Renderer::uploadUiSurface(const uint8_t* data, int w, int h, int rx, int ry, int rw, int rh) {
     if (!ready_ || !data || w <= 0 || h <= 0) return;
     if (!uiTex_) uiTex_ = makeTexture();
     glBindTexture(GL_TEXTURE_2D, uiTex_);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     if (uiTexW_ != w || uiTexH_ != h) {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
         uiTexW_ = w;
         uiTexH_ = h;
+    } else if (rw > 0 && rh > 0 && rx >= 0 && ry >= 0 && rx + rw <= w && ry + rh <= h) {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, w);
+        const uint8_t* subPtr = data + (static_cast<size_t>(ry) * w + rx) * 4;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, rx, ry, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, subPtr);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     } else {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, data);
     }
 }
@@ -2678,15 +2709,21 @@ void Renderer::renderFrame(
     const bool hasWallpaper = (wallpaperTex_ != 0 && wpW_ > 0 && wpH_ > 0);
     const bool hasOutput = (outputTex_ != 0 && outTexW_ > 0 && outTexH_ > 0);
     int liveReadyCount = 0;
-    for (const auto& wi : wins) {
-        if (winTextures_.count(wi.bareAddr)) liveReadyCount++;
+    if (!winTextures_.empty()) {
+        for (const auto& wi : wins) {
+            if (winTextures_.count(wi.bareAddr)) liveReadyCount++;
+        }
     }
     const bool canLens = (progGeo_ != 0) && (params.snapReady || hasWallpaper || hasOutput || liveReadyCount > 0 || params.warpProgress > 0.001f);
 
     if (canLens) {
         bool useSnapBase = hasOutput && (!hasWallpaper || (!params.hasPanned && liveReadyCount == 0));
-        bool canCacheStaticDesktop = useSnapBase && !params.hasPanned && liveReadyCount == 0;
-        if (!canCacheStaticDesktop || !desktopStaticBaked_) {
+        bool bgChanged = (bakedBgCol_.a < 0.0f)
+            || std::fabs(bakedBgCol_.r - params.bgCol.r) > 1e-4f
+            || std::fabs(bakedBgCol_.g - params.bgCol.g) > 1e-4f
+            || std::fabs(bakedBgCol_.b - params.bgCol.b) > 1e-4f;
+        bool canCacheStaticDesktop = !params.hasPanned && liveReadyCount == 0 && (useSnapBase || !hasOutput);
+        if (!canCacheStaticDesktop || !desktopStaticBaked_ || bgChanged) {
             glBindFramebuffer(GL_FRAMEBUFFER, desktopFbo_);
             glViewport(0, 0, physW_, physH_);
             glDisable(GL_BLEND);
@@ -2743,6 +2780,7 @@ void Renderer::renderFrame(
 
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             desktopStaticBaked_ = canCacheStaticDesktop;
+            bakedBgCol_ = params.bgCol;
         }
     }
 

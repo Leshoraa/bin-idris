@@ -35,7 +35,7 @@ void ShmBuffer::destroy() {
 
 bool ShmBuffer::allocate(wl_shm* shm, uint32_t w, uint32_t h, uint32_t fmt) {
     destroy();
-    if (!shm || w == 0 || h == 0) return false;
+    if (!shm || w == 0 || h == 0 || w > 16384 || h > 16384) return false;
     uint32_t st = w * 4;
     size_t sz = static_cast<size_t>(st) * h;
     int mfd = memfd_create("bh-shm", MFD_CLOEXEC);
@@ -389,9 +389,10 @@ void ScreencopyManager::syncLiveWindows(const std::vector<HyprWindow>& activeWin
             continue;
         }
 
-        // Match foreign toplevel handle: identifier -> (appId+title) -> appId
+        // Match foreign toplevel handle: identifier -> (appId+title) -> unique (appId)
         ForeignToplevel* best = nullptr;
         std::string wClsLow = toLower(w.cls);
+        std::string wTitleLow = toLower(w.title);
         for (auto* tl : toplevels_) {
             if (tl->closed || usedHandles.count(tl)) continue;
             if (!tl->identifier.empty() && normalizeHexAddr(tl->identifier) == w.bareAddr) {
@@ -402,19 +403,30 @@ void ScreencopyManager::syncLiveWindows(const std::vector<HyprWindow>& activeWin
         if (!best) {
             for (auto* tl : toplevels_) {
                 if (tl->closed || usedHandles.count(tl)) continue;
-                if (!wClsLow.empty() && toLower(tl->appId) == wClsLow && tl->title == w.title) {
+                if (!wClsLow.empty() && toLower(tl->appId) == wClsLow && toLower(tl->title) == wTitleLow) {
                     best = tl;
                     break;
                 }
             }
         }
         if (!best && !wClsLow.empty()) {
+            ForeignToplevel* candidate = nullptr;
+            int candCount = 0;
             for (auto* tl : toplevels_) {
                 if (tl->closed || usedHandles.count(tl)) continue;
                 if (toLower(tl->appId) == wClsLow) {
-                    best = tl;
-                    break;
+                    candidate = tl;
+                    candCount++;
                 }
+            }
+            if (candCount == 1) {
+                int winCount = 0;
+                for (const auto& ow : activeWins) {
+                    if (toLower(ow.cls) == wClsLow && windowSlots_.count(ow.bareAddr) == 0) {
+                        winCount++;
+                    }
+                }
+                if (winCount <= 1) best = candidate;
             }
         }
         if (!best || !best->handle) continue;

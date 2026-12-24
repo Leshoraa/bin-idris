@@ -109,6 +109,9 @@ void UiCairo::ensureSurface(int w, int h) {
     physW_ = std::max(1, w);
     physH_ = std::max(1, h);
     surface_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, physW_, physH_);
+    surfaceCleared_ = false;
+    hasPrevDirty_ = false;
+    prevDirtyX_ = prevDirtyY_ = prevDirtyW_ = prevDirtyH_ = 0;
 }
 
 void UiCairo::syncNodes(const std::vector<WifiNet>& nets, double logicalW, double logicalH) {
@@ -354,10 +357,6 @@ void UiCairo::prepareLayout(PangoLayout* layout, const std::string& text, double
     outH = static_cast<double>(log.height);
 }
 
-void UiCairo::measureText(PangoLayout* layout, const std::string& text, double size, bool bold, double& outW, double& outH) {
-    prepareLayout(layout, text, size, bold, outW, outH);
-}
-
 void UiCairo::drawPreparedLayout(cairo_t* cr, PangoLayout* layout, double x, double y, double textW,
                                  const ColorRGBA& col, bool outline, int align) {
     double tx = x;
@@ -396,16 +395,40 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
     ensureSurface(st.physW, st.physH);
     cairo_t* cr = cairo_create(surface_);
     PangoLayout* layout = pango_cairo_create_layout(cr);
+    PangoLayout* subLayout = pango_cairo_create_layout(cr);
+
     cairo_save(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
-    cairo_paint(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    if (hasPrevDirty_) {
+        cairo_rectangle(cr, prevDirtyX_, prevDirtyY_, prevDirtyW_, prevDirtyH_);
+        cairo_fill(cr);
+    } else if (surfaceCleared_) {
+        // Nothing drawn previously, surface is already transparent
+    } else {
+        cairo_paint(cr);
+        surfaceCleared_ = true;
+    }
     cairo_restore(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
     double sx = static_cast<double>(physW_) / std::max(1.0, st.logicalW);
     double sy = static_cast<double>(physH_) / std::max(1.0, st.logicalH);
     cairo_scale(cr, sx, sy);
+
+    bool curHasDirty = false;
+    double curMinX = 0.0, curMinY = 0.0, curMaxX = 0.0, curMaxY = 0.0;
+    auto markLogicalDirty = [&](double x0, double y0, double x1, double y1) {
+        if (x1 <= x0 || y1 <= y0) return;
+        if (!curHasDirty) {
+            curMinX = x0; curMinY = y0; curMaxX = x1; curMaxY = y1;
+            curHasDirty = true;
+        } else {
+            curMinX = std::min(curMinX, x0);
+            curMinY = std::min(curMinY, y0);
+            curMaxX = std::max(curMaxX, x1);
+            curMaxY = std::max(curMaxY, y1);
+        }
+    };
 
     const ColorRGBA fg = pal.color("foreground", "#F2EFE8", 1.0f);
     const ColorRGBA bg = pal.color("background", "#06050E", 1.0f);
@@ -541,7 +564,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         double titleSize = (g > 0.5) ? 12.2 : 11.4;
         double subSize = 9.8;
         double tw = 0, th = 0, sw = 0, sh = 0;
-        prepareLayout(layout, u.net.subtitle, subSize, false, sw, sh);
+        prepareLayout(subLayout, u.net.subtitle, subSize, false, sw, sh);
         prepareLayout(layout, titleLine, titleSize, boldTitle, tw, th);
         double pillW = std::max(tw, sw) + (showPill ? 18.0 : 8.0);
         double pillH = th + sh + 2.0 + (showPill ? 10.0 : 2.0);
@@ -565,8 +588,11 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         ColorRGBA subCol = fg;
         float baseSubA = showPill ? 0.72f : static_cast<float>(0.46 + sigNorm * 0.20);
         subCol.a = baseSubA + (0.72f - baseSubA) * static_cast<float>(g);
-        drawText(cr, layout, u.net.subtitle, 0.0, ty + th + 2.0, subSize, subCol, false, true, 1);
+        drawPreparedLayout(cr, subLayout, 0.0, ty + th + 2.0, sw, subCol, true, 1);
         cairo_restore(cr);
+
+        double maxRad = std::max({haloR * (1.0 + 0.26 * stretchMix), spikeSpan + 4.0, pillW * 0.5 + 8.0});
+        markLogicalDirty(nx - maxRad - 4.0, ny - maxRad - 4.0, nx + maxRad + 4.0, ny + std::max(maxRad, labelY + pillH + 6.0) + 4.0);
 
         double hitW = std::max(68.0, pillW);
         double hitH = labelY + pillH + 20.0;
@@ -589,6 +615,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         double px = cx - pw * 0.5;
         double py = std::round(cy + 168.0);
         promptRect_ = {px, py, pw, ph};
+        markLogicalDirty(px - 6.0, py - 6.0, px + pw + 6.0, py + ph + 6.0);
 
         drawRoundedRect(cr, px, py, pw, ph, 11.0);
         cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.92);
@@ -694,6 +721,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         double boxH = th + 12.0;
         double bx = cx - boxW * 0.5;
         double by = st.logicalH - 28.0 - boxH;
+        markLogicalDirty(bx - 6.0, by - 6.0, bx + boxW + 6.0, by + boxH + 6.0);
         drawRoundedRect(cr, bx, by, boxW, boxH, 8.0);
         cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.90);
         cairo_fill_preserve(cr);
@@ -710,9 +738,47 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_restore(cr);
     }
 
+    g_object_unref(subLayout);
     g_object_unref(layout);
     cairo_destroy(cr);
     cairo_surface_flush(surface_);
+
+    int curPx0 = 0, curPy0 = 0, curPxW = 0, curPxH = 0;
+    bool curPxValid = false;
+    if (curHasDirty) {
+        int x0 = clampVal(static_cast<int>(std::floor(curMinX * sx)), 0, physW_);
+        int y0 = clampVal(static_cast<int>(std::floor(curMinY * sy)), 0, physH_);
+        int x1 = clampVal(static_cast<int>(std::ceil(curMaxX * sx)), 0, physW_);
+        int y1 = clampVal(static_cast<int>(std::ceil(curMaxY * sy)), 0, physH_);
+        if (x1 > x0 && y1 > y0) {
+            curPx0 = x0;
+            curPy0 = y0;
+            curPxW = x1 - x0;
+            curPxH = y1 - y0;
+            curPxValid = true;
+        }
+    }
+
+    if (hasPrevDirty_ && curPxValid) {
+        int ux0 = std::min(prevDirtyX_, curPx0);
+        int uy0 = std::min(prevDirtyY_, curPy0);
+        int ux1 = std::max(prevDirtyX_ + prevDirtyW_, curPx0 + curPxW);
+        int uy1 = std::max(prevDirtyY_ + prevDirtyH_, curPy0 + curPxH);
+        dirtyX_ = ux0; dirtyY_ = uy0; dirtyW_ = ux1 - ux0; dirtyH_ = uy1 - uy0;
+        hasDirtyRect_ = true;
+    } else if (hasPrevDirty_) {
+        dirtyX_ = prevDirtyX_; dirtyY_ = prevDirtyY_; dirtyW_ = prevDirtyW_; dirtyH_ = prevDirtyH_;
+        hasDirtyRect_ = true;
+    } else if (curPxValid) {
+        dirtyX_ = curPx0; dirtyY_ = curPy0; dirtyW_ = curPxW; dirtyH_ = curPxH;
+        hasDirtyRect_ = true;
+    } else {
+        dirtyX_ = dirtyY_ = dirtyW_ = dirtyH_ = 0;
+        hasDirtyRect_ = false;
+    }
+
+    hasPrevDirty_ = curPxValid;
+    prevDirtyX_ = curPx0; prevDirtyY_ = curPy0; prevDirtyW_ = curPxW; prevDirtyH_ = curPxH;
 }
 
 HitResult UiCairo::hitTest(double lx, double ly, const UiState& st) const {

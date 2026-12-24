@@ -29,13 +29,18 @@ WallustPalette::WallustPalette() {
     reload();
 
     inotifyFd_ = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (inotifyFd_ >= 0) {
-        watchWd_ = inotify_add_watch(
-            inotifyFd_,
-            dirPath_.c_str(),
-            IN_CLOSE_WRITE | IN_MOVED_TO | IN_MODIFY | IN_CREATE
-        );
-    }
+    ensureWatch();
+}
+
+bool WallustPalette::ensureWatch() {
+    if (inotifyFd_ < 0) return false;
+    if (watchWd_ >= 0) return true;
+    watchWd_ = inotify_add_watch(
+        inotifyFd_,
+        dirPath_.c_str(),
+        IN_CLOSE_WRITE | IN_MOVED_TO | IN_MODIFY | IN_CREATE
+    );
+    return watchWd_ >= 0;
 }
 
 WallustPalette::~WallustPalette() {

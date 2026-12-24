@@ -20,8 +20,9 @@ Wayland/Hyprland Wi-Fi manager and desktop gravitational lensing overlay built o
 
 ## Features
 
-- **3D Relativistic Geodesic Ray-Marcher & HDR Bloom (GLES 3.0)**
-  - Null geodesic integration using Velocity-Verlet Schwarzschild Binet equations with Kerr Lense-Thirring frame-dragging (`spinJ`), prograde/retrograde critical impact asymmetry (`critR`), razor-sharp `n=1` / `n=2` photon ring caustics, and a 5-level Dual-Kawase HDR bloom + ACES filmic composite pipeline (`renderHdrComposite`).
+- **3D Exact Kerr-Schild Geodesic Ray-Marcher & HDR Bloom (GLES 3.0)**
+  - Null geodesic integration using a single continuous 4D Kerr-Schild Hamiltonian field with analytical gradients (`evalKsField`, exact `ly = y / r` reduction, squared-norm checks, early horizon-pileup termination), orthonormal 4D observer tetrad contraction (`uKsE0`–`uKsE3`), Epstein–Shapiro (1980) 2PN weak-field Kerr deflection fast-path with flat-space bounding-sphere entry/exit skipping, Cauchy horizon / Kerr Ringularity plunge portal optics, and a decoupled-resolution scene + 5-level Dual-Kawase HDR bloom + ringing-free 5-tap CAS-lite sharpening ACES composite pipeline (`renderHdrComposite`, full native UI resolution).
+  - Cached CPU-side Velocity-Verlet Kerr geodesic solver (`evalKerrCpu`) projects the 3D Roche tidal plasma tether into screen space.
 - **Keplerian Accretion Disk & Multi-Scale Turbulence (`sampleDisk`)**
   - Differential Keplerian shear (`omegaKep`), analytical curl turbulence (`fbmGrad2`), Page–Thorne and Novikov–Thorne radial flux balance, Planckian blackbody color grading (`blackbodyPlanck`), gravitational redshift + Doppler beaming (`g`), and continuous logarithmic multi-octave Zoom LOD (`deepBillow`, `deepFil`).
 - **Dynamic Cosmic Web, Starfield & Gravitational Lensing**
@@ -30,7 +31,9 @@ Wayland/Hyprland Wi-Fi manager and desktop gravitational lensing overlay built o
   - Discovered Wi-Fi networks (`nmcli`) glide smoothly along Keplerian orbits (`UiCairo::advancePull`) outside the exclusion ellipse with Harvard spectral coloring and optical hairline diffraction spikes.
   - Connected SSIDs channel a braided cubic-Bezier plasma stream (`evalTidalWisp`, `cubicBezierSigned`) tangentially into a 3D circularization bow shock and spiral wake (`impactFlare`, `spiralWake`), with directional `uConnRange` emergence from the star on connect and inward gravitational drain on disconnect.
 - **Dynamic Wallust Integration & Hyprland Modes**
-  - Watches `~/.config/waybar/wallust/colors-waybar.css` via `inotify` and supports `--mode wifi`, `--mode surf`, `--mode surf-pin`, and headless `--render-preview <out.png>` (`--preview-zoom`, `--preview-time`, `--conn-start`, `--conn-end`).
+  - Watches `~/.config/waybar/wallust/colors-waybar.css` via `inotify` (with automatic retry if the directory appears later) for orbital UI and fallback theming, and supports `--mode wifi`, `--mode surf`, `--mode surf-pin`, `--render-scale <0.35..1.0>` (`BH_RENDER_SCALE`, default `0.60` live / `1.0` preview), and headless `--render-preview <out.png>` (`--preview-zoom`, `--preview-time`, `--conn-start`, `--conn-end`).
+- **Companion Hyprland Plugin (`plugin/`)**
+  - Optional standalone Hyprland screen-shader plugin (`plugin/blackhole_plugin.cpp`, built via `make -C plugin`) using a lightweight 2D lensing shader controlled over `/tmp/hypr_blackhole_plugin.sock` (mode `0600`) and `blackhole:*` dispatchers.
 
 ## Build & Install
 

@@ -96,12 +96,21 @@ public:
     const uint8_t* data() const { return surface_ ? cairo_image_surface_get_data(surface_) : nullptr; }
     int width() const { return physW_; }
     int height() const { return physH_; }
+    bool hasDirtyRect() const { return hasDirtyRect_; }
+    void getDirtyRect(int& x, int& y, int& w, int& h) const {
+        x = dirtyX_; y = dirtyY_; w = dirtyW_; h = dirtyH_;
+    }
     const std::vector<UiNode>& nodes() const { return nodes_; }
 
 private:
     cairo_surface_t* surface_ = nullptr;
     int physW_ = 0;
     int physH_ = 0;
+    bool surfaceCleared_ = false;
+    bool hasPrevDirty_ = false;
+    int prevDirtyX_ = 0, prevDirtyY_ = 0, prevDirtyW_ = 0, prevDirtyH_ = 0;
+    bool hasDirtyRect_ = false;
+    int dirtyX_ = 0, dirtyY_ = 0, dirtyW_ = 0, dirtyH_ = 0;
 
     struct OrbitAssign {
         size_t slotIdx = 0;
@@ -133,7 +142,6 @@ private:
     void drawPreparedLayout(cairo_t* cr, PangoLayout* layout, double x, double y, double textW, const ColorRGBA& col, bool outline, int align);
     void drawText(cairo_t* cr, PangoLayout* layout, const std::string& text, double x, double y, double size,
                   const ColorRGBA& col, bool bold, bool outline, int align); // align: 0=left,1=center,2=right
-    void measureText(PangoLayout* layout, const std::string& text, double size, bool bold, double& outW, double& outH);
 };
 
 } // namespace bh

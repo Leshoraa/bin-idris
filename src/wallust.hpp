@@ -12,6 +12,8 @@ public:
     ~WallustPalette();
 
     int inotifyFd() const { return inotifyFd_; }
+    bool hasWatch() const { return watchWd_ >= 0; }
+    bool ensureWatch();
     bool handleInotifyEvent();
     bool reload();
 

@@ -3,6 +3,8 @@
 #include "ui_cairo.hpp"
 #include "wallust.hpp"
 
+#include <cerrno>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +23,22 @@ void handleUsr1(int) {
     if (g_app) g_app->requestSmoothClose();
 }
 
+bool parseFloatArg(const char* flag, const char* raw, float& out) {
+    if (!raw || !raw[0]) {
+        std::fprintf(stderr, "[bin-idris] Invalid numeric value for %s\n", flag);
+        return false;
+    }
+    errno = 0;
+    char* endp = nullptr;
+    float v = std::strtof(raw, &endp);
+    if (endp == raw || *endp != '\0' || errno == ERANGE || !std::isfinite(v)) {
+        std::fprintf(stderr, "[bin-idris] Invalid numeric value '%s' for %s\n", raw, flag);
+        return false;
+    }
+    out = v;
+    return true;
+}
+
 void printUsage(const char* argv0) {
     std::printf(
         "Usage: %s [OPTIONS]\n\n"
@@ -31,6 +49,7 @@ void printUsage(const char* argv0) {
         "  --preview-zoom <factor>        Camera zoom for offscreen preview (default: 1.0)\n"
         "  --conn-start <0..1.05>         Tidal plasma stream tail progress (default: 0.0)\n"
         "  --conn-end <0..1.05>           Tidal plasma stream head progress (default: 1.05)\n"
+        "  --render-scale <0.35..1.0>     Internal ray-march scale (default: 0.60 live, 1.0 preview; or BH_RENDER_SCALE env)\n"
         "  -h, --help                     Show this help message\n",
         argv0
     );
@@ -44,8 +63,18 @@ int main(int argc, char** argv) {
     float previewZoom = 1.0f;
     float connStart = 0.0f;
     float connEnd = 1.05f;
+    bool renderScaleSet = false;
+    float renderScale = 0.60f;
     if (const char* envMode = std::getenv("BH_MODE"); envMode && envMode[0]) {
         modeStr = envMode;
+    }
+    if (const char* envScale = std::getenv("BH_RENDER_SCALE"); envScale && envScale[0]) {
+        if (parseFloatArg("BH_RENDER_SCALE", envScale, renderScale)) {
+            renderScale = bh::clampVal(renderScale, 0.35f, 1.0f);
+            renderScaleSet = true;
+        } else {
+            return 1;
+        }
     }
     for (int i = 1; i < argc; i++) {
         const char* arg = argv[i];
@@ -69,25 +98,39 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "[bin-idris] Missing value for --preview-time\n");
                 return 1;
             }
-            previewTime = std::strtof(argv[++i], nullptr);
+            if (!parseFloatArg("--preview-time", argv[++i], previewTime)) return 1;
         } else if (std::strcmp(arg, "--preview-zoom") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "[bin-idris] Missing value for --preview-zoom\n");
                 return 1;
             }
-            previewZoom = std::strtof(argv[++i], nullptr);
+            if (!parseFloatArg("--preview-zoom", argv[++i], previewZoom)) return 1;
+            if (previewZoom <= 0.0f) {
+                std::fprintf(stderr, "[bin-idris] --preview-zoom must be > 0\n");
+                return 1;
+            }
         } else if (std::strcmp(arg, "--conn-start") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "[bin-idris] Missing value for --conn-start\n");
                 return 1;
             }
-            connStart = std::strtof(argv[++i], nullptr);
+            if (!parseFloatArg("--conn-start", argv[++i], connStart)) return 1;
+            connStart = bh::clampVal(connStart, -0.2f, 1.1f);
         } else if (std::strcmp(arg, "--conn-end") == 0) {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "[bin-idris] Missing value for --conn-end\n");
                 return 1;
             }
-            connEnd = std::strtof(argv[++i], nullptr);
+            if (!parseFloatArg("--conn-end", argv[++i], connEnd)) return 1;
+            connEnd = bh::clampVal(connEnd, -0.2f, 1.1f);
+        } else if (std::strcmp(arg, "--render-scale") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[bin-idris] Missing value for --render-scale\n");
+                return 1;
+            }
+            if (!parseFloatArg("--render-scale", argv[++i], renderScale)) return 1;
+            renderScale = bh::clampVal(renderScale, 0.35f, 1.0f);
+            renderScaleSet = true;
         } else {
             std::fprintf(stderr, "[bin-idris] Unknown option: %s (try --help)\n", arg);
             return 1;
@@ -132,6 +175,7 @@ int main(int argc, char** argv) {
         rp.physW = physW;
         rp.physH = physH;
         rp.scale = scale;
+        rp.renderScale = renderScaleSet ? renderScale : 1.0f;
         rp.bhTime = previewTime;
         rp.warpProgress = 1.0f;
         rp.bhTilt = 0.115f;
@@ -159,7 +203,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    bh::App app(mode);
+    bh::App app(mode, renderScale);
     g_app = &app;
     std::signal(SIGTERM, handleTerm);
     std::signal(SIGINT, handleTerm);

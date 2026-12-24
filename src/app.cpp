@@ -100,7 +100,7 @@ float easeOutCubic(float t) {
 
 } // namespace
 
-App::App(Mode mode) : mode_(mode) {
+App::App(Mode mode, float renderScale) : mode_(mode), renderScale_(clampVal(renderScale, 0.35f, 1.0f)) {
     xkbCtx_ = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 }
 
@@ -540,7 +540,8 @@ void App::onKey(uint32_t key, uint32_t state) {
         }
         char buf[32];
         int len = xkb_state_key_get_utf8(xkbState_, xkbKey, buf, sizeof(buf));
-        if (len > 0 && static_cast<unsigned char>(buf[0]) >= 0x20 && buf[0] != 0x7f) {
+        if (len > 0 && static_cast<unsigned char>(buf[0]) >= 0x20 && buf[0] != 0x7f &&
+            uiState_.passwordText.size() + static_cast<size_t>(len) <= 256) {
             uiState_.passwordText.append(buf, static_cast<size_t>(len));
             uiDirty_ = true;
         }
@@ -655,7 +656,13 @@ void App::renderAndCommit() {
         uiState_.statusMsg = wifi_.statusMsg;
         uiState_.statusError = wifi_.statusError;
         ui_.render(uiState_, palette_);
-        renderer_.uploadUiSurface(ui_.data(), ui_.width(), ui_.height());
+        int dx = 0, dy = 0, dw = 0, dh = 0;
+        if (ui_.hasDirtyRect()) {
+            ui_.getDirtyRect(dx, dy, dw, dh);
+            renderer_.uploadUiSurface(ui_.data(), ui_.width(), ui_.height(), dx, dy, dw, dh);
+        } else {
+            renderer_.uploadUiSurface(ui_.data(), ui_.width(), ui_.height());
+        }
         uiDirty_ = false;
     }
 
@@ -665,6 +672,7 @@ void App::renderAndCommit() {
     rp.physW = physW_;
     rp.physH = physH_;
     rp.scale = scale_;
+    rp.renderScale = renderScale_;
     rp.bhTime = bhTime_;
     rp.warpProgress = warpProgress_;
     rp.surfOffsetX = surfOffsetX_;
@@ -927,7 +935,6 @@ int App::run() {
                     connStart_ = 0.0f;
                     connEnd_ = 1.05f;
                     connAlpha_ = 1.0f;
-                    connHasInit_ = true;
                 }
             } else {
                 if (desiredSsid.empty()) {
@@ -1002,7 +1009,6 @@ int App::run() {
                         connStart_ = 0.0f;
                         connEnd_ = 1.05f;
                         connAlpha_ = 0.0f;
-                        connHasInit_ = false;
                     }
                 }
             }
@@ -1027,12 +1033,11 @@ int App::run() {
             }
 
             if (connAnim_ != ConnAnim::None && !connSsid_.empty()) {
-                double syncTime = uiDirty_ ? static_cast<double>(bhTime_) : uiState_.bhTime;
+                double syncTime = (uiDirty_ && warpProgress_ > 0.001f) ? static_cast<double>(bhTime_) : uiState_.bhTime;
                 double targetConnX = 0.0, targetConnY = 0.0;
                 if (ui_.getStarScreenPos(connSsid_, logicalW_, logicalH_, surfOffsetX_, surfOffsetY_, bhZoom_, bhTilt_, syncTime, targetConnX, targetConnY)) {
                     connX_ = static_cast<float>(targetConnX);
                     connY_ = static_cast<float>(targetConnY);
-                    connHasInit_ = true;
                 }
             }
         }
@@ -1054,9 +1059,14 @@ int App::run() {
             uiDirty_ = true;
         }
 
-        if (!hypr_.isBridgeConnected() && now >= nextBridgeRetryAt_) {
+        if (now >= nextBridgeRetryAt_) {
             nextBridgeRetryAt_ = now + 1.0;
-            hypr_.connectBridge();
+            if (!hypr_.isBridgeConnected()) {
+                hypr_.connectBridge();
+            }
+            if (!palette_.hasWatch()) {
+                palette_.ensureWatch();
+            }
         }
 
         if (!isWifiMode() && now >= nextWindowSyncAt_) {

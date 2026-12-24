@@ -61,6 +61,7 @@ private:
     ActionKind actKind_ = ActionKind::None;
     std::string actTarget_;
     std::string lastFailedConnectSsid_;
+    std::vector<pid_t> zombiePids_;
 
     double pendingRefreshAt_ = 0.0;
     double statusClearAt_ = 0.0;
@@ -71,6 +72,7 @@ private:
 
     void parseScanOutput(const std::string& raw);
     void drainFd(int& fd, std::string& out);
+    void reapZombies(bool block);
     void cleanupScan();
     void cleanupAction();
 };

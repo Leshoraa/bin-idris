@@ -124,11 +124,12 @@ bool HyprIpc::queryDesktop(HyprMonitor& monOut, std::vector<HyprWindow>& winsOut
 
 bool HyprIpc::connectBridge() {
     if (bridgeFd_ >= 0) return true;
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
+    std::string p(BH_SOCK_PATH);
     struct sockaddr_un addr {};
     addr.sun_family = AF_UNIX;
-    std::string p(BH_SOCK_PATH);
+    if (p.size() >= sizeof(addr.sun_path)) return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
     std::copy(p.begin(), p.end(), addr.sun_path);
     int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
     if (rc != 0 && errno != EINPROGRESS) {
@@ -144,11 +145,21 @@ bool HyprIpc::connectBridge() {
 }
 
 void HyprIpc::sendJson(const std::string& line) {
-    if (bridgeFd_ < 0) return;
-    ssize_t n = send(bridgeFd_, line.data(), line.size(), MSG_NOSIGNAL);
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-        close(bridgeFd_);
-        bridgeFd_ = -1;
+    if (bridgeFd_ < 0 || line.empty()) return;
+    size_t sent = 0;
+    while (sent < line.size()) {
+        ssize_t n = send(bridgeFd_, line.data() + sent, line.size() - sent, MSG_NOSIGNAL);
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            break;
+        } else {
+            close(bridgeFd_);
+            bridgeFd_ = -1;
+            break;
+        }
     }
 }
 

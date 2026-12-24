@@ -66,13 +66,27 @@ void setNonBlock(int fd) {
 WifiManager::~WifiManager() {
     cleanupScan();
     cleanupAction();
+    reapZombies(true);
+}
+
+void WifiManager::reapZombies(bool block) {
+    for (auto it = zombiePids_.begin(); it != zombiePids_.end();) {
+        pid_t r = waitpid(*it, nullptr, block ? 0 : WNOHANG);
+        if (r == *it || (r < 0 && errno == ECHILD)) {
+            it = zombiePids_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void WifiManager::cleanupScan() {
     if (scanFd_ >= 0) { close(scanFd_); scanFd_ = -1; }
     if (scanPid_ > 0) {
         kill(scanPid_, SIGTERM);
-        waitpid(scanPid_, nullptr, WNOHANG);
+        if (waitpid(scanPid_, nullptr, WNOHANG) == 0) {
+            zombiePids_.push_back(scanPid_);
+        }
         scanPid_ = -1;
     }
     scanning = false;
@@ -83,7 +97,9 @@ void WifiManager::cleanupAction() {
     if (actFd_ >= 0) { close(actFd_); actFd_ = -1; }
     if (actPid_ > 0) {
         kill(actPid_, SIGTERM);
-        waitpid(actPid_, nullptr, WNOHANG);
+        if (waitpid(actPid_, nullptr, WNOHANG) == 0) {
+            zombiePids_.push_back(actPid_);
+        }
         actPid_ = -1;
     }
     busy = false;
@@ -426,6 +442,7 @@ void WifiManager::parseScanOutput(const std::string& raw) {
 
 bool WifiManager::tick(double now) {
     bool changed = false;
+    if (!zombiePids_.empty()) reapZombies(false);
 
     if (scanFd_ >= 0) {
         drainFd(scanFd_, scanBuf_);
