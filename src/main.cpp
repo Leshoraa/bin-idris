@@ -25,6 +25,7 @@ int main(int argc, char** argv) {
     std::string modeStr;
     std::string previewOut;
     float previewTime = 3.2f;
+    float previewZoom = 1.0f;
     if (const char* envMode = std::getenv("BH_MODE")) {
         modeStr = envMode;
     }
@@ -35,6 +36,8 @@ int main(int argc, char** argv) {
             previewOut = argv[++i];
         } else if (std::strcmp(argv[i], "--preview-time") == 0 && i + 1 < argc) {
             previewTime = std::strtof(argv[++i], nullptr);
+        } else if (std::strcmp(argv[i], "--preview-zoom") == 0 && i + 1 < argc) {
+            previewZoom = std::strtof(argv[++i], nullptr);
         }
     }
 
@@ -62,7 +65,7 @@ int main(int argc, char** argv) {
         st.physW = physW;
         st.physH = physH;
         st.scale = scale;
-        st.bhZoom = 1.0;
+        st.bhZoom = previewZoom;
         st.bhTilt = 0.115;
         st.bhTime = previewTime;
         ui.render(st, pal);
@@ -79,7 +82,7 @@ int main(int argc, char** argv) {
         rp.bhTime = previewTime;
         rp.warpProgress = 1.0f;
         rp.bhTilt = 0.115f;
-        rp.bhZoom = 1.0f;
+        rp.bhZoom = previewZoom;
         rp.connX = static_cast<float>(connX);
         rp.connY = static_cast<float>(connY);
         rp.connActive = hasConn;

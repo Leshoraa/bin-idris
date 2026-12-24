@@ -156,7 +156,7 @@ void UiCairo::computeNodePos(
 ) const {
     double cx = logicalW * 0.5 + surfOffsetX;
     double cy = logicalH * 0.5 - 12.0 + surfOffsetY;
-    double zoom = clampVal(bhZoom, 0.45, 2.20);
+    double zoom = std::max(0.02, bhZoom);
     double minDim = std::min(logicalW, logicalH);
 
     // Identical smooth Keplerian orbit regardless of Connected status
@@ -187,11 +187,16 @@ void UiCairo::computeNodePos(
     double rx = lx * ca - ly * sa;
     double ry = lx * sa + ly * ca;
 
-    // Keep stars & labels safely inside visible screen bounds
+    // Keep stars inside viewport at normal zoom, while letting them glide naturally off-screen on deep dive (zoom > 1.25)
     double marginX = 115.0;
     double marginY = 62.0;
-    outX = clampVal(cx + rx, marginX, std::max(marginX, logicalW - marginX));
-    outY = clampVal(cy + ry, marginY, std::max(marginY, logicalH - marginY));
+    double rawX = cx + rx;
+    double rawY = cy + ry;
+    double clampedX = clampVal(rawX, marginX, std::max(marginX, logicalW - marginX));
+    double clampedY = clampVal(rawY, marginY, std::max(marginY, logicalH - marginY));
+    double edgeLock = clampVal(1.0 - (zoom - 1.25) / 0.65, 0.0, 1.0);
+    outX = clampedX + (rawX - clampedX) * (1.0 - edgeLock);
+    outY = clampedY + (rawY - clampedY) * (1.0 - edgeLock);
 }
 
 bool UiCairo::getConnectedScreenPos(
@@ -297,7 +302,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
     double cy = st.logicalH * 0.5 - 12.0;
     double bhCx = cx + st.surfOffsetX;
     double bhCy = cy + st.surfOffsetY;
-    double bhW = std::min(st.logicalW * 0.65, 1040.0) * clampVal(st.bhZoom, 0.45, 2.20);
+    double bhW = std::min(st.logicalW * 0.65, 1040.0) * std::max(0.05, st.bhZoom);
 
     // Event horizon click region for rescan
     double coreSz = std::round(bhW * 0.21);
@@ -327,7 +332,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         double lum = u.net.inUse ? 1.0 : (0.50 + sigNorm * 0.46);
         if (showPill) lum = std::min(1.0, lum * 1.18);
 
-        double zoomScale = clampVal(st.bhZoom, 0.72, 1.35);
+        double zoomScale = clampVal(st.bhZoom, 0.35, 1.85);
         double haloR = (u.net.inUse ? 34.0 : (13.0 + sigNorm * 10.5)) * (showPill ? 1.20 : 1.0) * zoomScale;
 
         // Harvard spectral star color calibrated by luminosity / band

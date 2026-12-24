@@ -77,6 +77,8 @@ private:
     float targetBhTilt_ = 0.115f;
     float bhZoom_ = 1.0f;
     float targetBhZoom_ = 1.0f;
+    double bhLogZoom_ = 0.0;
+    double targetBhLogZoom_ = 0.0;
     float connX_ = 0.0f;
     float connY_ = 0.0f;
     float connAlpha_ = 0.0f;
@@ -153,6 +155,7 @@ private:
     void updateInputMask();
     void beginWarpAnim(float target, double duration);
     void nudgeSurf(double dx, double dy);
+    void adjustZoomLog(double deltaLog, bool immediate);
     void syncDesktopAndWindows();
     void handleNodeClick(const WifiNet& net);
     void closePrompt();

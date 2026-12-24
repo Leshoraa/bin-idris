@@ -238,6 +238,17 @@ void App::nudgeSurf(double dx, double dy) {
     uiDirty_ = true;
 }
 
+void App::adjustZoomLog(double deltaLog, bool immediate) {
+    // Allow backing way out (-4.2 => ~0.015x) and advancing forward virtually without limit (40.0 => ~2.35e17x)
+    targetBhLogZoom_ = clampVal(targetBhLogZoom_ + deltaLog, -4.2, 40.0);
+    targetBhZoom_ = static_cast<float>(std::exp(targetBhLogZoom_));
+    if (immediate) {
+        bhLogZoom_ = targetBhLogZoom_;
+        bhZoom_ = targetBhZoom_;
+    }
+    uiDirty_ = true;
+}
+
 void App::requestSmoothClose() {
     if (closing_) return;
     closing_ = true;
@@ -305,8 +316,7 @@ void App::onPointerMotion(double x, double y) {
         lastY_ = y;
         didDrag_ = true;
         targetBhTilt_ = clampVal(targetBhTilt_ + static_cast<float>(stepX) * 0.0045f, -1.45f, 1.45f);
-        targetBhZoom_ = clampVal(targetBhZoom_ + static_cast<float>(stepY) * -0.0025f, 0.45f, 2.20f);
-        uiDirty_ = true;
+        adjustZoomLog(stepY * -0.0032, false);
         return;
     }
     if (isWifiMode() && ptrDown_ && modSuper_ && modAlt_ && modCtrl_) {
@@ -316,13 +326,11 @@ void App::onPointerMotion(double x, double y) {
         lastY_ = y;
         didDrag_ = true;
         // When bridge is connected, infinite_desktop_core.py forwards raw evdev wifi_cam
-        // with identical sensitivity (0.004 / -0.002) and no edge clamping.
+        // with identical sensitivity and uncapped log zoom.
         if (!hypr_.isBridgeConnected()) {
             bhTilt_ = clampVal(bhTilt_ + static_cast<float>(stepX) * 0.004f, -1.45f, 1.45f);
-            bhZoom_ = clampVal(bhZoom_ + static_cast<float>(stepY) * -0.002f, 0.45f, 2.20f);
             targetBhTilt_ = bhTilt_;
-            targetBhZoom_ = bhZoom_;
-            uiDirty_ = true;
+            adjustZoomLog(stepY * -0.0028, true);
         }
         return;
     }
@@ -436,16 +444,12 @@ void App::onPointerButton(uint32_t button, uint32_t state) {
 void App::onPointerAxis(uint32_t axis, double value) {
     if (isWifiMode() && modSuper_ && modAlt_ && axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
         if (!hypr_.isBridgeConnected()) {
-            float dzoom = static_cast<float>(-value / 15.0) * 0.08f;
-            bhZoom_ = clampVal(bhZoom_ + dzoom, 0.45f, 2.20f);
-            targetBhZoom_ = bhZoom_;
-            uiDirty_ = true;
+            adjustZoomLog((-value / 15.0) * 0.14, true);
         }
         return;
     }
     if (modCtrl_ && axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
-        targetBhZoom_ = clampVal(targetBhZoom_ + static_cast<float>(-value) * 0.012f, 0.45f, 2.20f);
-        uiDirty_ = true;
+        adjustZoomLog(-value * 0.014, false);
         return;
     }
     if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) scrollAccumX_ += -value * 0.45;
@@ -542,6 +546,7 @@ void App::onKey(uint32_t key, uint32_t state) {
             targetBhX_ = 0.0f;
             targetBhY_ = 0.0f;
             targetBhTilt_ = 0.115f;
+            targetBhLogZoom_ = 0.0;
             targetBhZoom_ = 1.0f;
             uiDirty_ = true;
         }
@@ -723,8 +728,7 @@ bool App::init() {
     hypr_.onCamUpdate = [this](double dtilt, double dzoom) {
         if (isWifiMode()) return;
         targetBhTilt_ = clampVal(targetBhTilt_ + static_cast<float>(dtilt), -1.45f, 1.45f);
-        targetBhZoom_ = clampVal(targetBhZoom_ + static_cast<float>(dzoom), 0.45f, 2.20f);
-        uiDirty_ = true;
+        adjustZoomLog(dzoom, false);
     };
     hypr_.onWifiPan = [this](int dx, int dy) {
         if (!isWifiMode() || (dx == 0 && dy == 0)) return;
@@ -734,10 +738,8 @@ bool App::init() {
     hypr_.onWifiCam = [this](double dtilt, double dzoom) {
         if (!isWifiMode()) return;
         bhTilt_ = clampVal(bhTilt_ + static_cast<float>(dtilt), -1.45f, 1.45f);
-        bhZoom_ = clampVal(bhZoom_ + static_cast<float>(dzoom), 0.45f, 2.20f);
         targetBhTilt_ = bhTilt_;
-        targetBhZoom_ = bhZoom_;
-        uiDirty_ = true;
+        adjustZoomLog(dzoom, true);
     };
     hypr_.connectBridge();
 
@@ -867,13 +869,15 @@ int App::run() {
 
         // Persistent Black Hole center + camera orbit/zoom smooth damping
         float mk = 1.0f - static_cast<float>(std::exp(-16.0 * dt));
-        float prevX = surfOffsetX_, prevY = surfOffsetY_, prevTilt = bhTilt_, prevZoom = bhZoom_;
+        float prevX = surfOffsetX_, prevY = surfOffsetY_, prevTilt = bhTilt_;
+        double prevLogZoom = bhLogZoom_;
         surfOffsetX_ += (targetBhX_ - surfOffsetX_) * mk;
         surfOffsetY_ += (targetBhY_ - surfOffsetY_) * mk;
         bhTilt_ += (targetBhTilt_ - bhTilt_) * mk;
-        bhZoom_ += (targetBhZoom_ - bhZoom_) * mk;
+        bhLogZoom_ += (targetBhLogZoom_ - bhLogZoom_) * static_cast<double>(mk);
+        bhZoom_ = static_cast<float>(std::exp(bhLogZoom_));
         if (isWifiMode() && (std::fabs(surfOffsetX_ - prevX) > 0.05f || std::fabs(surfOffsetY_ - prevY) > 0.05f ||
-                             std::fabs(bhTilt_ - prevTilt) > 0.0005f || std::fabs(bhZoom_ - prevZoom) > 0.0005f)) {
+                             std::fabs(bhTilt_ - prevTilt) > 0.0005f || std::fabs(bhLogZoom_ - prevLogZoom) > 0.0005)) {
             uiDirty_ = true;
         }
         surfSpeed_ *= static_cast<float>(std::exp(-8.0 * dt));
