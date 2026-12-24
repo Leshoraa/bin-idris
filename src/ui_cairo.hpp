@@ -22,6 +22,7 @@ struct UiNode {
     double relX = 0.0;
     double relY = 0.0;
     double pullBlend = 0.0;
+    double glowBlend = 0.0;
     // Last computed screen position (logical px)
     double screenX = 0.0;
     double screenY = 0.0;
@@ -85,7 +86,7 @@ public:
     ~UiCairo();
 
     void syncNodes(const std::vector<WifiNet>& nets, double logicalW, double logicalH);
-    bool advancePull(double dt, const std::string& targetSsid, bool pullingIn);
+    bool advancePull(double dt, const std::string& targetSsid, double targetPullGoal, bool targetGlowOn);
     void computeNodePos(const UiNode& u, double logicalW, double logicalH, double surfOffsetX, double surfOffsetY, double bhZoom, double bhTilt, double bhTime, double& outX, double& outY) const;
     bool getConnectedScreenPos(double logicalW, double logicalH, double surfOffsetX, double surfOffsetY, double bhZoom, double bhTilt, double bhTime, double& outX, double& outY) const;
     bool getStarScreenPos(const std::string& ssid, double logicalW, double logicalH, double surfOffsetX, double surfOffsetY, double bhZoom, double bhTilt, double bhTime, double& outX, double& outY) const;
@@ -109,6 +110,8 @@ private:
         double orbitSpeed = 0.0;
         double orbitYBias = 0.0;
         double pullFactor = -1.0;
+        double pullVel = 0.0;
+        double glowFactor = -1.0;
     };
     std::unordered_map<std::string, OrbitAssign> assignedOrbits_;
     std::vector<UiNode> nodes_;

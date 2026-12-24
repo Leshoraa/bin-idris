@@ -175,6 +175,9 @@ bool WifiManager::startScan(bool rescan) {
 
 bool WifiManager::connect(const WifiNet& net, const std::string& password) {
     if (busy || net.ssid.empty()) return false;
+    cleanupScan();
+    hasExpectedInUse_ = false;
+    nextAutoScanAt_ = nowSec() + 9.0;
     busy = true;
     statusError = false;
     lastFailedConnectSsid_.clear();
@@ -218,6 +221,9 @@ bool WifiManager::connect(const WifiNet& net, const std::string& password) {
 
 bool WifiManager::disconnect(const std::string& ssid) {
     if (busy || ssid.empty()) return false;
+    cleanupScan();
+    hasExpectedInUse_ = false;
+    nextAutoScanAt_ = nowSec() + 9.0;
     busy = true;
     statusError = false;
     lastFailedConnectSsid_.clear();
@@ -248,6 +254,9 @@ bool WifiManager::disconnect(const std::string& ssid) {
 
 bool WifiManager::forget(const std::string& ssid) {
     if (busy || ssid.empty()) return false;
+    cleanupScan();
+    hasExpectedInUse_ = false;
+    nextAutoScanAt_ = nowSec() + 9.0;
     busy = true;
     statusError = false;
     lastFailedConnectSsid_.clear();
@@ -278,6 +287,9 @@ bool WifiManager::forget(const std::string& ssid) {
 
 bool WifiManager::toggleRadio() {
     if (busy) return false;
+    cleanupScan();
+    hasExpectedInUse_ = false;
+    nextAutoScanAt_ = nowSec() + 9.0;
     const char* target = radioOn ? "off" : "on";
     busy = true;
     statusError = false;
@@ -376,6 +388,24 @@ void WifiManager::parseScanOutput(const std::string& raw) {
     radioOn = newRadio;
     networks.clear();
     if (radioOn) {
+        if (hasExpectedInUse_) {
+            double now = nowSec();
+            std::string scannedActive;
+            for (const auto& kv : bySsid) {
+                if (kv.second.inUse) {
+                    scannedActive = kv.second.ssid;
+                    break;
+                }
+            }
+            if (scannedActive == expectedInUseSsid_ || now >= actionSettleUntil_) {
+                hasExpectedInUse_ = false;
+            } else {
+                for (auto& kv : bySsid) {
+                    kv.second.inUse = (!expectedInUseSsid_.empty() && kv.second.ssid == expectedInUseSsid_);
+                    if (kv.second.inUse) kv.second.saved = true;
+                }
+            }
+        }
         networks.reserve(bySsid.size());
         for (auto& kv : bySsid) {
             kv.second.subtitle = formatSubtitle(kv.second);
@@ -437,14 +467,51 @@ bool WifiManager::tick(double now) {
                 lastFailedConnectSsid_.clear();
                 if (actKind_ == ActionKind::Connect) {
                     statusMsg = "Terhubung ke " + actTarget_;
+                    hasExpectedInUse_ = true;
+                    expectedInUseSsid_ = actTarget_;
+                    actionSettleUntil_ = now + 2.5;
+                    for (auto& n : networks) {
+                        n.inUse = (n.ssid == actTarget_);
+                        if (n.inUse) n.saved = true;
+                        n.subtitle = formatSubtitle(n);
+                    }
                 } else if (actKind_ == ActionKind::Disconnect) {
                     statusMsg = "Terputus dari " + actTarget_;
+                    hasExpectedInUse_ = true;
+                    expectedInUseSsid_.clear();
+                    actionSettleUntil_ = now + 2.5;
+                    for (auto& n : networks) {
+                        if (n.inUse || n.ssid == actTarget_) {
+                            n.inUse = false;
+                            n.subtitle = formatSubtitle(n);
+                        }
+                    }
                 } else if (actKind_ == ActionKind::Forget) {
                     statusMsg = "Profil " + actTarget_ + " dihapus";
+                    hasExpectedInUse_ = true;
+                    expectedInUseSsid_.clear();
+                    actionSettleUntil_ = now + 2.5;
+                    for (auto& n : networks) {
+                        if (n.ssid == actTarget_) {
+                            n.saved = false;
+                            n.inUse = false;
+                            n.subtitle = formatSubtitle(n);
+                        }
+                    }
                 } else if (actKind_ == ActionKind::Radio) {
                     statusMsg = (actTarget_ == "on") ? "WiFi aktif" : "WiFi dimatikan";
+                    if (actTarget_ == "off") {
+                        radioOn = false;
+                        networks.clear();
+                    }
                 }
-                pendingRefreshAt_ = now + 0.9;
+                std::sort(networks.begin(), networks.end(), [](const WifiNet& a, const WifiNet& b) {
+                    if (a.inUse != b.inUse) return a.inUse > b.inUse;
+                    if (a.saved != b.saved) return a.saved > b.saved;
+                    return a.signal > b.signal;
+                });
+                pendingRefreshAt_ = now + 1.4;
+                nextAutoScanAt_ = now + 9.0;
                 statusClearAt_ = now + 2.8;
             } else {
                 statusError = true;

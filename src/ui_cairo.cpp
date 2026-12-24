@@ -174,9 +174,17 @@ void UiCairo::syncNodes(const std::vector<WifiNet>& nets, double logicalW, doubl
             oa.orbitSpeed = 0.022 / std::pow(rRatio, 1.5);
             oa.orbitYBias = sl.yBias * sy;
             oa.pullFactor = u.net.inUse ? 1.0 : 0.0;
+            oa.pullVel = 0.0;
+            oa.glowFactor = u.net.inUse ? 1.0 : 0.0;
             it = assignedOrbits_.emplace(u.net.ssid, oa).first;
-        } else if (it->second.pullFactor < 0.0) {
-            it->second.pullFactor = u.net.inUse ? 1.0 : 0.0;
+        } else {
+            if (it->second.pullFactor < 0.0) {
+                it->second.pullFactor = u.net.inUse ? 1.0 : 0.0;
+                it->second.pullVel = 0.0;
+            }
+            if (it->second.glowFactor < 0.0) {
+                it->second.glowFactor = u.net.inUse ? 1.0 : 0.0;
+            }
         }
 
         u.orbitRadiusX = it->second.orbitRadiusX;
@@ -184,6 +192,7 @@ void UiCairo::syncNodes(const std::vector<WifiNet>& nets, double logicalW, doubl
         u.orbitSpeed = it->second.orbitSpeed;
         u.orbitYBias = it->second.orbitYBias;
         u.pullBlend = it->second.pullFactor;
+        u.glowBlend = it->second.glowFactor;
         double dx = std::cos(u.orbitAngle0) * u.orbitRadiusX;
         double dy = std::sin(u.orbitAngle0) * u.orbitRadiusX * 0.56 + u.orbitYBias;
         u.relX = dx;
@@ -192,21 +201,55 @@ void UiCairo::syncNodes(const std::vector<WifiNet>& nets, double logicalW, doubl
     }
 }
 
-bool UiCairo::advancePull(double dt, const std::string& targetSsid, bool pullingIn) {
+bool UiCairo::advancePull(double dt, const std::string& targetSsid, double targetPullGoal, bool targetGlowOn) {
     bool changed = false;
-    double alpha = 1.0 - std::exp(-3.4 * std::max(0.0, dt));
+    double clDt = clampVal(dt, 0.0, 0.05);
+    double subDt = clDt * 0.5;
+    // Critically damped 2nd-order spring (zeta = 1.0, wn = 3.6 rad/s): zero initial jerk/snap
+    constexpr double wn = 3.6;
+    constexpr double w2 = wn * wn;
+    constexpr double twoWn = 2.0 * wn;
+    double glowAlpha = 1.0 - std::exp(-3.8 * clDt);
+
     for (auto& u : nodes_) {
-        double goal = (u.net.inUse || (pullingIn && u.net.ssid == targetSsid)) ? 1.0 : 0.0;
+        bool isTarget = (!targetSsid.empty() && u.net.ssid == targetSsid);
+        double goalPull = isTarget ? clampVal(targetPullGoal, 0.0, 1.0) : 0.0;
+        double goalGlow = (isTarget && targetGlowOn) ? 1.0 : 0.0;
+
         auto it = assignedOrbits_.find(u.net.ssid);
-        double cur = (it != assignedOrbits_.end() && it->second.pullFactor >= 0.0) ? it->second.pullFactor : u.pullBlend;
-        double next = cur + (goal - cur) * alpha;
-        if (std::fabs(goal - next) < 0.002) next = goal;
-        if (std::fabs(next - cur) > 1e-4) {
+        double curPull = (it != assignedOrbits_.end() && it->second.pullFactor >= 0.0) ? it->second.pullFactor : u.pullBlend;
+        double velPull = (it != assignedOrbits_.end()) ? it->second.pullVel : 0.0;
+        double curGlow = (it != assignedOrbits_.end() && it->second.glowFactor >= 0.0) ? it->second.glowFactor : u.glowBlend;
+
+        double nextPull = curPull;
+        if (subDt > 0.0) {
+            for (int s = 0; s < 2; s++) {
+                double acc = w2 * (goalPull - nextPull) - twoWn * velPull;
+                velPull += acc * subDt;
+                nextPull += velPull * subDt;
+            }
+        }
+        nextPull = clampVal(nextPull, 0.0, 1.0);
+        if ((nextPull <= 0.0 && velPull < 0.0) || (nextPull >= 1.0 && velPull > 0.0)) {
+            velPull = 0.0;
+        }
+        if (std::fabs(goalPull - nextPull) < 0.0012 && std::fabs(velPull) < 0.004) {
+            nextPull = goalPull;
+            velPull = 0.0;
+        }
+
+        double nextGlow = curGlow + (goalGlow - curGlow) * glowAlpha;
+        if (std::fabs(goalGlow - nextGlow) < 0.002) nextGlow = goalGlow;
+
+        if (std::fabs(nextPull - curPull) > 1e-4 || std::fabs(nextGlow - curGlow) > 1e-4 || std::fabs(velPull) > 1e-3) {
             changed = true;
         }
-        u.pullBlend = next;
+        u.pullBlend = nextPull;
+        u.glowBlend = nextGlow;
         if (it != assignedOrbits_.end()) {
-            it->second.pullFactor = next;
+            it->second.pullFactor = nextPull;
+            it->second.pullVel = velPull;
+            it->second.glowFactor = nextGlow;
         }
     }
     return changed;
@@ -224,15 +267,15 @@ void UiCairo::computeNodePos(
     double zoom = std::max(0.015, bhZoom);
     double minDim = std::min(logicalW, logicalH);
 
-    // Identical smooth Keplerian orbit regardless of Connected status
-    double ang = u.orbitAngle0 + bhTime * u.orbitSpeed;
+    // Smooth Keplerian orbit with prograde tidal spiral sweep as star is captured
+    double p = clampVal(u.pullBlend, 0.0, 1.0);
+    double ang = u.orbitAngle0 + bhTime * u.orbitSpeed + 0.16 * p * p;
 
     double lx = std::cos(ang) * u.orbitRadiusX * zoom;
     double ly = std::sin(ang) * u.orbitRadiusX * 0.56 * zoom + u.orbitYBias * zoom;
 
     double exclRx = std::max(logicalW * 0.34, minDim * 0.60) * zoom;
     double exclRy = (minDim * 0.28) * zoom;
-    double p = clampVal(u.pullBlend, 0.0, 1.0);
     double minFactor = 1.06 - 0.44 * p;
     double orbScale = 1.0 - 0.40 * p;
     lx *= orbScale;
@@ -407,37 +450,42 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         bool showPill = isHovered || isSelected;
 
         double sigNorm = clampVal(static_cast<double>(u.net.signal) / 100.0, 0.20, 1.0);
-        // Steady starlight without distracting rhythmic pulse
-        double lum = u.net.inUse ? 1.0 : (0.50 + sigNorm * 0.46);
+        double g = clampVal(u.glowBlend, 0.0, 1.0);
+        double stretchMix = std::max(g, clampVal(u.pullBlend, 0.0, 1.0));
+        // Steady starlight without distracting rhythmic pulse, smoothly warming during tidal capture
+        double baseLum = 0.50 + sigNorm * 0.46;
+        double lum = baseLum + (1.0 - baseLum) * g;
         if (showPill) lum = std::min(1.0, lum * 1.18);
 
         double zoomScale = clampVal(st.bhZoom, 0.35, 1.85);
-        double haloR = (u.net.inUse ? 30.0 : (13.0 + sigNorm * 10.5)) * (showPill ? 1.20 : 1.0) * zoomScale;
+        double baseHaloR = 13.0 + sigNorm * 10.5;
+        double haloR = (baseHaloR + (30.0 - baseHaloR) * g) * (showPill ? 1.20 : 1.0) * zoomScale;
 
-        // Harvard spectral star color calibrated by luminosity / band
+        // Harvard spectral star color smoothly blending into heated tidal gold during capture
         double hR = 0.78, hG = 0.87, hB = 0.99;
-        if (u.net.inUse) {
-            hR = 0.99; hG = 0.85; hB = 0.56;
-        } else if (sigNorm < 0.45) {
+        if (sigNorm < 0.45) {
             hR = 0.98; hG = 0.78; hB = 0.58; // cooler K/M giant
         } else if (sigNorm < 0.72) {
             hR = 0.98; hG = 0.93; hB = 0.79; // solar G/F champagne
         }
+        hR += (0.99 - hR) * g;
+        hG += (0.85 - hG) * g;
+        hB += (0.56 - hB) * g;
 
         cairo_save(cr);
         cairo_translate(cr, nx, ny);
 
         cairo_save(cr);
-        if (u.net.inUse) {
+        if (stretchMix > 0.005) {
             double toBh = std::atan2(bhCy - ny, bhCx - nx);
             cairo_rotate(cr, toBh);
-            cairo_scale(cr, 1.26, 0.86);
+            cairo_scale(cr, 1.0 + 0.26 * stretchMix, 1.0 - 0.14 * stretchMix);
         }
         cairo_pattern_t* outer = cairo_pattern_create_radial(0, 0, 0.0, 0, 0, haloR);
         cairo_pattern_add_color_stop_rgba(outer, 0.0, 1.0, 0.99, 0.95, 0.90 * lum);
         cairo_pattern_add_color_stop_rgba(outer, 0.14, hR, hG, hB, 0.54 * lum);
         cairo_pattern_add_color_stop_rgba(outer, 0.38, hR, hG * 0.92, hB, 0.15 * lum);
-        cairo_pattern_add_color_stop_rgba(outer, 0.70, u.net.inUse ? 0.52 : 0.28, u.net.inUse ? 0.44 : 0.36, u.net.inUse ? 0.32 : 0.68, 0.035 * lum);
+        cairo_pattern_add_color_stop_rgba(outer, 0.70, 0.28 + 0.24 * g, 0.36 + 0.08 * g, 0.68 - 0.36 * g, 0.035 * lum);
         cairo_pattern_add_color_stop_rgba(outer, 1.0, pri.r, pri.g, pri.b, 0.0);
         cairo_new_path(cr);
         cairo_arc(cr, 0, 0, haloR, 0, M_PI * 2.0);
@@ -446,8 +494,10 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_pattern_destroy(outer);
         cairo_restore(cr);
 
-        double spikeSpan = (u.net.inUse ? 15.0 : (7.0 + sigNorm * 5.0)) * zoomScale;
-        double spikeA = (u.net.inUse ? 0.34 : (0.14 + sigNorm * 0.12)) * lum;
+        double baseSpike = 7.0 + sigNorm * 5.0;
+        double spikeSpan = (baseSpike + (15.0 - baseSpike) * g) * zoomScale;
+        double baseSpikeA = 0.14 + sigNorm * 0.12;
+        double spikeA = (baseSpikeA + (0.34 - baseSpikeA) * g) * lum;
         for (int s = 0; s < 2; s++) {
             double ang = (s == 0) ? 0.38 : (0.38 + M_PI * 0.5);
             double dx = std::cos(ang) * spikeSpan;
@@ -459,14 +509,14 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             cairo_new_path(cr);
             cairo_move_to(cr, -dx, -dy);
             cairo_line_to(cr, dx, dy);
-            cairo_set_line_width(cr, u.net.inUse ? 0.75 : 0.55);
+            cairo_set_line_width(cr, 0.55 + 0.20 * g);
             cairo_set_source(cr, sp);
             cairo_stroke(cr);
             cairo_pattern_destroy(sp);
         }
 
         if (showPill) {
-            double airyR = (u.net.inUse ? 9.5 : 8.0) * zoomScale;
+            double airyR = (8.0 + 1.5 * g) * zoomScale;
             cairo_new_path(cr);
             cairo_arc(cr, 0, 0, airyR, 0, M_PI * 2.0);
             cairo_set_line_width(cr, 0.7);
@@ -474,7 +524,8 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             cairo_stroke(cr);
         }
 
-        double coreR = (u.net.inUse ? 4.2 : (1.5 + sigNorm * 1.4)) * (showPill ? 1.15 : 1.0);
+        double baseCore = 1.5 + sigNorm * 1.4;
+        double coreR = (baseCore + (4.2 - baseCore) * g) * (showPill ? 1.15 : 1.0);
         cairo_pattern_t* core = cairo_pattern_create_radial(0, 0, 0.0, 0, 0, coreR * 1.45);
         cairo_pattern_add_color_stop_rgba(core, 0.0, 1.0, 1.0, 0.99, 1.0);
         cairo_pattern_add_color_stop_rgba(core, 0.55, hR, hG, hB, 0.92 * lum);
@@ -486,32 +537,34 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_pattern_destroy(core);
 
         std::string titleLine = u.net.ssid;
-        bool boldTitle = u.net.inUse || showPill;
-        double titleSize = u.net.inUse ? 12.2 : 11.4;
+        bool boldTitle = showPill || (g > 0.5);
+        double titleSize = (g > 0.5) ? 12.2 : 11.4;
         double subSize = 9.8;
         double tw = 0, th = 0, sw = 0, sh = 0;
         prepareLayout(layout, u.net.subtitle, subSize, false, sw, sh);
         prepareLayout(layout, titleLine, titleSize, boldTitle, tw, th);
         double pillW = std::max(tw, sw) + (showPill ? 18.0 : 8.0);
         double pillH = th + sh + 2.0 + (showPill ? 10.0 : 2.0);
-        double labelY = (u.net.inUse ? 17.0 : 13.0) * zoomScale;
+        double labelY = (13.0 + 4.0 * g) * zoomScale;
 
         if (showPill) {
             drawRoundedRect(cr, -pillW * 0.5, labelY, pillW, pillH, 6.0);
             cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.78);
             cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, u.net.inUse ? 0.34 : 0.24);
+            cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.24 + 0.10 * g);
             cairo_set_line_width(cr, 0.8);
             cairo_stroke(cr);
         }
 
         double ty = labelY + (pillH - (th + sh + 2.0)) * 0.5;
         ColorRGBA titleCol = fg;
-        titleCol.a = u.net.inUse ? 0.96f : (showPill ? 0.95f : static_cast<float>(0.68 + sigNorm * 0.24));
+        float baseTitleA = showPill ? 0.95f : static_cast<float>(0.68 + sigNorm * 0.24);
+        titleCol.a = baseTitleA + (0.96f - baseTitleA) * static_cast<float>(g);
         drawPreparedLayout(cr, layout, 0.0, ty, tw, titleCol, true, 1);
 
         ColorRGBA subCol = fg;
-        subCol.a = u.net.inUse ? 0.72f : (showPill ? 0.72f : static_cast<float>(0.46 + sigNorm * 0.20));
+        float baseSubA = showPill ? 0.72f : static_cast<float>(0.46 + sigNorm * 0.20);
+        subCol.a = baseSubA + (0.72f - baseSubA) * static_cast<float>(g);
         drawText(cr, layout, u.net.subtitle, 0.0, ty + th + 2.0, subSize, subCol, false, true, 1);
         cairo_restore(cr);
 

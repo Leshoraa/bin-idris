@@ -44,7 +44,7 @@ public:
     void clearStatus() { statusMsg.clear(); statusError = false; lastFailedConnectSsid_.clear(); }
 
     bool isConnecting() const { return busy && actKind_ == ActionKind::Connect; }
-    bool isDisconnecting() const { return busy && actKind_ == ActionKind::Disconnect; }
+    bool isDisconnecting() const { return busy && (actKind_ == ActionKind::Disconnect || actKind_ == ActionKind::Forget); }
     const std::string& activeTarget() const { return actTarget_; }
     bool consumeConnectFailure(std::string& ssidOut);
 
@@ -65,6 +65,9 @@ private:
     double pendingRefreshAt_ = 0.0;
     double statusClearAt_ = 0.0;
     double nextAutoScanAt_ = 0.0;
+    double actionSettleUntil_ = 0.0;
+    bool hasExpectedInUse_ = false;
+    std::string expectedInUseSsid_;
 
     void parseScanOutput(const std::string& raw);
     void drainFd(int& fd, std::string& out);

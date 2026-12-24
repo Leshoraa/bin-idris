@@ -934,38 +934,49 @@ int App::run() {
                     pendingConnSsid_.clear();
                     if (connAnim_ == ConnAnim::Connected || connAnim_ == ConnAnim::Emerging) {
                         connAnim_ = ConnAnim::Draining;
-                        connStart_ = 0.0f;
-                        connEnd_ = std::max(connEnd_, 0.45f);
+                        connStart_ = -0.10f;
+                        connEnd_ = std::max(connEnd_, 0.04f);
                     }
                 } else if (connAnim_ == ConnAnim::None) {
                     connAnim_ = ConnAnim::Emerging;
                     connSsid_ = desiredSsid;
                     connStart_ = 0.0f;
-                    connEnd_ = 0.0f;
+                    connEnd_ = -0.04f;
                     connAlpha_ = 1.0f;
                 } else if ((connAnim_ == ConnAnim::Connected || connAnim_ == ConnAnim::Emerging) && desiredSsid != connSsid_) {
                     pendingConnSsid_ = desiredSsid;
                     connAnim_ = ConnAnim::Draining;
-                    connStart_ = 0.0f;
-                    connEnd_ = std::max(connEnd_, 0.45f);
-                } else if (connAnim_ == ConnAnim::Draining && desiredSsid != connSsid_) {
-                    pendingConnSsid_ = desiredSsid;
+                    connStart_ = -0.10f;
+                    connEnd_ = std::max(connEnd_, 0.04f);
+                } else if (connAnim_ == ConnAnim::Draining) {
+                    if (desiredSsid != connSsid_) {
+                        pendingConnSsid_ = desiredSsid;
+                    } else {
+                        pendingConnSsid_.clear();
+                        if (connStart_ <= 0.02f) {
+                            connAnim_ = ConnAnim::Emerging;
+                            connStart_ = 0.0f;
+                            connEnd_ = std::max(connEnd_, 0.08f);
+                        } else {
+                            pendingConnSsid_ = connSsid_;
+                        }
+                    }
                 }
-            }
-
-            bool pullingIn = (connAnim_ == ConnAnim::Emerging || connAnim_ == ConnAnim::Connected);
-            if (ui_.advancePull(dt, connSsid_, pullingIn)) {
-                uiDirty_ = true;
             }
 
             if (connAnim_ == ConnAnim::Emerging) {
                 connStart_ = 0.0f;
-                connEnd_ += static_cast<float>(dt) * (0.68f + 0.56f * connEnd_);
+                connEnd_ += static_cast<float>(dt) * (0.44f + 0.68f * std::max(0.0f, connEnd_));
                 connAlpha_ = 1.0f;
                 if (connEnd_ >= 1.05f) {
                     connEnd_ = 1.05f;
                     if (!wifi_.isConnecting()) {
-                        connAnim_ = (usedSsid == connSsid_) ? ConnAnim::Connected : ConnAnim::Draining;
+                        if (usedSsid == connSsid_) {
+                            connAnim_ = ConnAnim::Connected;
+                        } else {
+                            connAnim_ = ConnAnim::Draining;
+                            connStart_ = -0.10f;
+                        }
                     } else {
                         connAnim_ = ConnAnim::Connected;
                     }
@@ -975,15 +986,15 @@ int App::run() {
                 connEnd_ = 1.05f;
                 connAlpha_ = 1.0f;
             } else if (connAnim_ == ConnAnim::Draining) {
-                connEnd_ = std::min(1.05f, connEnd_ + static_cast<float>(dt) * 1.35f);
-                connStart_ += static_cast<float>(dt) * (0.60f + 1.05f * connStart_);
+                connEnd_ = std::min(1.05f, connEnd_ + static_cast<float>(dt) * 0.95f);
+                connStart_ += static_cast<float>(dt) * (0.44f + 1.02f * std::max(0.0f, connStart_));
                 if (connStart_ >= 1.05f) {
                     if (!pendingConnSsid_.empty()) {
                         connSsid_ = std::move(pendingConnSsid_);
                         pendingConnSsid_.clear();
                         connAnim_ = ConnAnim::Emerging;
                         connStart_ = 0.0f;
-                        connEnd_ = 0.0f;
+                        connEnd_ = -0.04f;
                         connAlpha_ = 1.0f;
                     } else {
                         connAnim_ = ConnAnim::None;
@@ -994,6 +1005,25 @@ int App::run() {
                         connHasInit_ = false;
                     }
                 }
+            }
+
+            // Stagger star pull & warmth behind plasma bridge emergence and pinch-off
+            double targetPullGoal = 0.0;
+            bool targetGlowOn = false;
+            if (connAnim_ == ConnAnim::Emerging) {
+                targetGlowOn = true;
+                double tPull = clampVal((static_cast<double>(connEnd_) - 0.16) / 0.72, 0.0, 1.0);
+                targetPullGoal = tPull * tPull * (3.0 - 2.0 * tPull);
+            } else if (connAnim_ == ConnAnim::Connected) {
+                targetGlowOn = true;
+                targetPullGoal = 1.0;
+            } else if (connAnim_ == ConnAnim::Draining) {
+                targetGlowOn = (connStart_ < 0.12f);
+                double tRel = clampVal((static_cast<double>(connStart_) - 0.02) / 0.34, 0.0, 1.0);
+                targetPullGoal = 1.0 - tRel * tRel * (3.0 - 2.0 * tRel);
+            }
+            if (ui_.advancePull(dt, connSsid_, targetPullGoal, targetGlowOn)) {
+                uiDirty_ = true;
             }
 
             if (connAnim_ != ConnAnim::None && !connSsid_.empty()) {
