@@ -165,19 +165,22 @@ void UiCairo::computeNodePos(
     double lx = std::cos(ang) * u.orbitRadiusX * zoom;
     double ly = std::sin(ang) * u.orbitRadiusX * 0.56 * zoom + u.orbitYBias * zoom;
 
-    // Enforce elliptical exclusion zone; pull the connected star closer to the outer disk tidal rim
     double exclRx = std::max(logicalW * 0.34, minDim * 0.60) * zoom;
     double exclRy = (minDim * 0.28) * zoom;
-    double minFactor = u.net.inUse ? 0.72 : 1.06;
+    double minFactor = u.net.inUse ? 0.62 : 1.06;
     if (u.net.inUse) {
-        lx *= 0.68;
-        ly *= 0.68;
+        lx *= 0.60;
+        ly *= 0.60;
     }
     double eNorm = std::hypot(lx / std::max(1.0, exclRx), ly / std::max(1.0, exclRy));
     if (eNorm < minFactor) {
         double push = minFactor / std::max(0.05, eNorm);
         lx *= push;
         ly *= push;
+    } else if (u.net.inUse && eNorm > 0.68) {
+        double pull = 0.68 / eNorm;
+        lx *= pull;
+        ly *= pull;
     }
 
     // Rotate cleanly with the shader's effective diagonal disk tilt (bhTilt + 0.175 rad)
@@ -334,7 +337,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         if (showPill) lum = std::min(1.0, lum * 1.18);
 
         double zoomScale = clampVal(st.bhZoom, 0.35, 1.85);
-        double haloR = (u.net.inUse ? 34.0 : (13.0 + sigNorm * 10.5)) * (showPill ? 1.20 : 1.0) * zoomScale;
+        double haloR = (u.net.inUse ? 30.0 : (13.0 + sigNorm * 10.5)) * (showPill ? 1.20 : 1.0) * zoomScale;
 
         // Harvard spectral star color calibrated by luminosity / band
         double hR = 0.78, hG = 0.87, hB = 0.99;
