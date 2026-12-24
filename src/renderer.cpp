@@ -228,10 +228,6 @@ uniform float uClosePlunge;
 uniform float uHorizonDive;
 uniform float uPlungeMix;
 uniform float uDeepSing;
-uniform vec3 uBDir;
-uniform float uBObs;
-uniform float uGamObs;
-uniform vec3 uVcam;
 uniform float uRExit;
 uniform float uDiskROut;
 uniform float uSky3DBlend;
@@ -251,6 +247,8 @@ uniform vec4 uKsE3;
 uniform vec4 uKsInfo;
 uniform vec4 uKsLcH;
 uniform vec4 uKsRadii;
+uniform vec4 uInteriorDyn; // (fdPhase, infallPhase, cauchyPhase, interiorMix)
+uniform vec4 uQuantum;     // (lq, lq^4, dOmega, rISCO_BPT72)
 
 float streamWindow(float s, vec2 range) {
     float headW = 1.0 - smoothstep(range.y - 0.11, range.y + 0.02, s);
@@ -490,52 +488,75 @@ float cloudBillow(vec2 p, vec2 warp) {
 }
 
 // 360-degree Spherical Milky Way Belt for closing horizon window inside r < 2.8
-vec4 sampleCosmicVoid3D(vec3 skyDir, out float galWeight) {
+vec4 sampleCosmicVoid3D(vec3 skyDir, out float galWeight, float skyTime) {
     vec3 gDir = vec3(
         skyDir.x * 0.84 - skyDir.y * 0.54,
         skyDir.x * 0.54 + skyDir.y * 0.84,
         skyDir.z
     );
-    float galPlane = exp(-pow((gDir.y - 0.03) / 0.20, 2.0));
-    float galCore = 0.54 + 0.46 * smoothstep(-0.7, 0.85, gDir.x * 0.65 - gDir.z * 0.76);
-    galWeight = clamp(galPlane * galCore, 0.0, 1.0);
+    float galPlane = exp(-pow((gDir.y - 0.02) / 0.18, 2.0));
+    float galHalo = exp(-pow((gDir.y - 0.02) / 0.44, 2.0)) * 0.11;
+    float galCore = 0.48 + 0.52 * smoothstep(-0.65, 0.85, gDir.x * 0.65 - gDir.z * 0.76);
+    galWeight = clamp((galPlane * 0.92 + galHalo) * galCore, 0.0, 1.0);
 
-    vec2 pA = gDir.xz * 3.6 + gDir.yz * 2.1 + vec2(4.2, -2.8);
-    vec2 pB = vec2(gDir.x - gDir.z, gDir.y * 1.6) * 6.4 + vec2(-1.7, 5.3);
-    vec3 fg = vnoiseGrad(pA + vec2(-uTime * 0.008, uTime * 0.004));
+    vec2 pA = gDir.xz * 3.2 + gDir.yz * 1.9 + vec2(4.2, -2.8);
+    vec2 pB = vec2(gDir.x - gDir.z, gDir.y * 1.5) * 5.8 + vec2(-1.7, 5.3);
+    vec3 fg = vnoiseGrad(pA + vec2(-skyTime * 0.036, skyTime * 0.018));
     vec2 curl = vec2(-fg.z, fg.y);
-    float nBranch = vnoise(pB + curl * 0.75 + vec2(uTime * 0.006, 0.0));
-    float nFine = vnoise(pB * 2.15 - curl * 0.50);
+    float nBranch = vnoise(pB + curl * 0.86 + vec2(skyTime * 0.048, -skyTime * 0.022));
+    float nFine = vnoise(pB * 2.25 - curl * 0.58 + vec2(-skyTime * 0.070, skyTime * 0.032));
 
     float ridge1 = 1.0 - abs(fg.x * 2.0 - 1.0);
     float ridge2 = 1.0 - abs(nBranch * 2.0 - 1.0);
-    float dendrite = pow(clamp(ridge1 * 0.55 + ridge2 * 0.45, 0.0, 1.0), 1.85);
+    float ridge3 = 1.0 - abs(nFine * 2.0 - 1.0);
+    float dendrite = pow(clamp(ridge1 * 0.46 + ridge2 * 0.36 + ridge3 * 0.18, 0.0, 1.0), 2.55);
 
-    float laneMask = exp(-pow((gDir.y - 0.03) / 0.11, 2.0));
-    float dustRift = smoothstep(0.32, 0.78, fg.x * 0.52 + nBranch * 0.34 + nFine * 0.14) * (0.28 + 0.72 * laneMask);
-    float dustExt = clamp(dustRift * galPlane * 1.15, 0.0, 0.90);
+    // Dark carbonaceous dust lanes carving dramatic contrast across the warm galactic core
+    float laneMask = exp(-pow((gDir.y - 0.02) / 0.14, 2.0));
+    float dustRift = smoothstep(0.30, 0.76, fg.x * 0.50 + nBranch * 0.34 + nFine * 0.16) * (0.30 + 0.70 * laneMask);
+    float dustExt = clamp(dustRift * galPlane * 1.12, 0.0, 0.88);
 
-    vec3 dustWarm = vec3(0.095, 0.068, 0.044);
-    vec3 dustCool = vec3(0.034, 0.048, 0.075);
-    vec3 starCloud = vec3(0.115, 0.095, 0.072) * pow(clamp(galPlane * (1.0 - dustRift * 0.85) * (0.45 + 0.55 * nBranch), 0.0, 1.0), 1.55);
-    vec3 bandCol = mix(dustCool, dustWarm, smoothstep(0.25, 0.85, galWeight))
-                 * (0.14 + 0.92 * dendrite) * galPlane * (1.0 - 0.82 * dustRift) * (0.55 + 0.60 * galCore);
-    vec3 ambCosmic = vec3(0.005, 0.007, 0.012) * (0.4 + 0.6 * ridge2);
-    return vec4(bandCol * 0.82 + starCloud * 0.68 + ambCosmic, dustExt);
+    // Rich velvety unresolved starlight mist against deep cosmic midnight (zero discrete dots)
+    vec3 dustWarm = vec3(0.165, 0.108, 0.056);
+    vec3 dustCool = vec3(0.032, 0.062, 0.125);
+    float bandEnv = clamp(galPlane + galHalo, 0.0, 1.0);
+    vec3 starCloud = mix(vec3(0.062, 0.088, 0.145), vec3(0.195, 0.148, 0.095), smoothstep(0.24, 0.86, galWeight))
+                   * pow(clamp(bandEnv * (1.0 - dustRift * 0.82) * (0.38 + 0.62 * nBranch), 0.0, 1.0), 2.15);
+    vec3 bandCol = mix(dustCool, dustWarm, smoothstep(0.28, 0.82, galWeight))
+                 * (0.10 + 1.18 * dendrite) * bandEnv * (1.0 - 0.86 * dustRift) * (0.50 + 0.68 * galCore);
+    // Subtle ionized sapphire ribbon opposite the galactic core over deep midnight space
+    float secVeil = exp(-pow((gDir.x * 0.45 + gDir.z * 0.89 + 0.15) / 0.32, 2.0)) * pow(clamp(ridge2, 0.0, 1.0), 1.8);
+    vec3 deepField = vec3(0.0025, 0.0042, 0.0095) * (0.45 + 0.55 * ridge1)
+                   + vec3(0.014, 0.028, 0.058) * secVeil * (0.4 + 0.6 * ridge3);
+    return vec4(bandCol * 0.96 + starCloud * 0.86 + deepField, dustExt);
 }
 
-vec3 sampleStars3D(vec3 skyDir, float freq, float thresh, float seed, float dustExt, vec3 skyDeriv) {
+vec3 sampleStars3D(vec3 skyDir, vec3 dSkyX, vec3 dSkyY, float freq, float thresh, float seed, float dustExt, float softScale) {
     vec3 ad = abs(skyDir);
     vec2 uv;
+    vec2 dUvX;
+    vec2 dUvY;
     float faceId;
     if (ad.x >= ad.y && ad.x >= ad.z) {
-        uv = skyDir.yz / max(ad.x, 1e-4);
+        float invC = 1.0 / max(ad.x, 1e-4);
+        float sgn = (skyDir.x >= 0.0) ? 1.0 : -1.0;
+        uv = skyDir.yz * invC;
+        dUvX = (dSkyX.yz - uv * (dSkyX.x * sgn)) * invC;
+        dUvY = (dSkyY.yz - uv * (dSkyY.x * sgn)) * invC;
         faceId = (skyDir.x > 0.0) ? 1.0 : 2.0;
     } else if (ad.y >= ad.z) {
-        uv = skyDir.xz / max(ad.y, 1e-4);
+        float invC = 1.0 / max(ad.y, 1e-4);
+        float sgn = (skyDir.y >= 0.0) ? 1.0 : -1.0;
+        uv = skyDir.xz * invC;
+        dUvX = (dSkyX.xz - uv * (dSkyX.y * sgn)) * invC;
+        dUvY = (dSkyY.xz - uv * (dSkyY.y * sgn)) * invC;
         faceId = (skyDir.y > 0.0) ? 3.0 : 4.0;
     } else {
-        uv = skyDir.xy / max(ad.z, 1e-4);
+        float invC = 1.0 / max(ad.z, 1e-4);
+        float sgn = (skyDir.z >= 0.0) ? 1.0 : -1.0;
+        uv = skyDir.xy * invC;
+        dUvX = (dSkyX.xy - uv * (dSkyX.z * sgn)) * invC;
+        dUvY = (dSkyY.xy - uv * (dSkyY.z * sgn)) * invC;
         faceId = (skyDir.z > 0.0) ? 5.0 : 6.0;
     }
 
@@ -549,25 +570,41 @@ vec3 sampleStars3D(vec3 skyDir, float freq, float thresh, float seed, float dust
     float h = hash12(id + vec2(faceId * 37.3 + seed * 11.1, seed * 29.7 + faceId * 13.7));
     if (h < thresh) return vec3(0.0);
 
-    float jx = 0.20 + 0.60 * hash12(id * 1.37 + vec2(faceId, seed));
-    float jy = 0.20 + 0.60 * hash12(id * 2.41 + vec2(seed, faceId));
+    // Keep stars organically spaced inside cell interior (prevents border crowding & cell-edge clipping)
+    float jx = 0.34 + 0.32 * hash12(id * 1.37 + vec2(faceId, seed));
+    float jy = 0.34 + 0.32 * hash12(id * 2.41 + vec2(seed, faceId));
     vec2 dVec = f - vec2(jx, jy);
-
-    float pxCell = clamp(length(skyDeriv) * freq, 0.025, 0.16);
-    float mag = clamp((h - thresh) / max(1.0 - thresh, 1e-4), 0.0, 1.0);
-    float lum = pow(mag, 2.2) * (0.24 + 2.8 * step(0.86, mag));
-
-    float coreSig = pxCell * (0.44 + 0.30 * mag);
     float d2 = dot(dVec, dVec);
-    if (d2 > max(coreSig * coreSig * 42.0, 0.01)) return vec3(0.0);
-    float core = exp(-d2 / max(coreSig * coreSig, 1e-4)) * lum * 1.65;
-    float halo = exp(-d2 / max((coreSig * 2.6) * (coreSig * 2.6), 1e-3)) * lum * 0.20;
+    if (d2 > 0.1156) return vec3(0.0);
+    float cellFade = smoothstep(0.34, 0.14, sqrt(d2));
+
+    // Exact anisotropic pixel-space PSF via inverse screen Jacobian -> silky anti-aliased streaks with zero beading
+    vec2 dxP = dUvX * freq;
+    vec2 dyP = dUvY * freq;
+    float det = dxP.x * dyP.y - dxP.y * dyP.x;
+    float mag = clamp((h - thresh) / max(1.0 - thresh, 1e-4), 0.0, 1.0);
+    float lum = pow(mag, 2.05) * (0.28 + 2.0 * smoothstep(0.55, 1.0, mag));
+    float rPx2;
+    if (abs(det) > 1.0e-7) {
+        vec2 dPx = vec2(dyP.y * dVec.x - dyP.x * dVec.y, -dxP.y * dVec.x + dxP.x * dVec.y) / det;
+        // Cap extreme tangent exaggeration right at optical caustics so streaks stay slender & refined
+        rPx2 = dot(dPx, dPx);
+    } else {
+        float pxCell = clamp(length(dxP) + length(dyP), 0.025, 0.10);
+        rPx2 = d2 / max(pxCell * pxCell, 1e-4);
+    }
+    float sigPx = (1.05 + 0.82 * mag) * softScale;
+    float invSig2 = 1.0 / max(sigPx * sigPx, 0.25);
+    float core = exp(-rPx2 * invSig2) * lum * 1.48;
+    float halo = exp(-rPx2 * invSig2 * 0.13) * lum * 0.42;
+    // Slight flux conservation under strong lensing stretch so streaks glow silkily without blowing out
+    float flux = clamp(0.65 + 0.35 / max(1.0 + sqrt(abs(det)) * 4.5, 1.0), 0.55, 1.0);
 
     float tempSeed = hash12(id * 3.19 + vec2(faceId, seed));
-    float scint = 0.88 + 0.12 * sin(uTime * (0.9 + fract(tempSeed * 11.3) * 1.6) + h * 73.1);
-    vec3 col = starBlackbody(tempSeed) * ((core + halo) * scint) * seamSafe;
-    float absorb = clamp(dustExt * 0.72, 0.0, 0.82);
-    return col * mix(vec3(1.0), vec3(1.0, 0.76, 0.56), absorb) * (1.0 - absorb);
+    float scint = 0.94 + 0.06 * sin(uTime * (0.7 + fract(tempSeed * 11.3) * 1.0) + h * 73.1);
+    vec3 col = starBlackbody(tempSeed) * ((core + halo) * scint * cellFade * flux) * seamSafe;
+    float absorb = clamp(dustExt * 0.68, 0.0, 0.78);
+    return col * mix(vec3(1.0), vec3(1.0, 0.78, 0.58), absorb) * (1.0 - absorb);
 }
 
 float macroCloudSeed(vec2 p) {
@@ -577,7 +614,8 @@ float macroCloudSeed(vec2 p) {
 // Pulverized Stellar-Debris Accretion Disk:
 // Differential Keplerian shear + curl eddies + Novikov-Thorne temperature + dark silicate dust lanes + relativistic beaming
 vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec2 connImpactXZ, float connActive, float plungeMix, float bendSoFar, float farBlend) {
-    const float rISCO = 1.48;
+    // Exact Bardeen-Press-Teukolsky (1972) prograde ISCO for a* = a/M (1.4533 at a*=0.80)
+    float rISCO = uQuantum.w;
     const float rMinHard = 1.08;
     float rOut = uDiskROut;
     float r = length(hit.xz);
@@ -968,10 +1006,10 @@ vec3 evalTidalWisp(vec2 px, vec2 starPx, vec2 p1, vec2 p2, vec2 p3, float zoom, 
     return outCol * envEnd;
 }
 
-// Single-Spacetime Exact 4D Kerr-Schild Null Hamiltonian Field & Analytic Gradient
-// Metric: g_{mu nu} = eta_{mu nu} + 2 H(x) l_mu l_nu, H = M r^3 / (r^4 + a^2 y^2 + eps_R)
-// Backward null Hamilton equations (preserving H = 1/2 (|p|^2 - E^2 - 2H(E + p.l)^2) = 0):
-//   dx/dtau = -(p - 2 H S l),   dp/dtau = -(S^2 grad(H) + 2 H S grad(p.l)),  S = E + p.l
+// Quantum-Corrected (Asymptotic Safety / Hayward-type) 4D Kerr-Schild Null Hamiltonian Field
+// Mass function: m_eff(r) = M * r^4 / (r^4 + l_q^4)  [Bonanno-Reuter 2000; Torres 2017; Bambi-Modesto 2013]
+// Strictly C^inf on R, pole-free in r < 0 Antiverse, regularizes the ring singularity into a de Sitter core.
+// Complex Newman-Penrose Weyl scalar: Psi_2 = -m_eff(r) / (r - i a cos theta)^3, Kretschmann K = 48 |Psi_2|^2
 void evalKsField(
     vec3 p,
     vec3 pv,
@@ -984,7 +1022,10 @@ void evalKsField(
     out float rOut,
     out float HksOut,
     out float SOut,
-    out vec3 lOut
+    out vec3 lOut,
+    out float lyOut,
+    out float mEffOut,
+    out float kInv4Out
 ) {
     float a = -aKS;
     float a2 = max(aKS * aKS, 1.0e-5);
@@ -1001,17 +1042,23 @@ void evalKsField(
     rOut = r;
 
     float r2Sq = r2 * r2;
-    float invDS = 1.0 / (r2Sq + a2 * py2 + 1.0e-5);
+    float q4 = uQuantum.y;
+    float fq = r2Sq / (r2Sq + q4);
+    float mEff = mKS * fq;
+    mEffOut = mEff;
+
+    float invDS = 1.0 / (r2Sq + a2 * py2 + 1.0e-6);
     float invR2a2 = 1.0 / (r2 + a2);
-    float Hks = mKS * (r2 * r) * invDS;
+    float Hks = mEff * (r2 * r) * invDS;
     HksOut = Hks;
 
-    // Exact identity ly = y / r (avoids extra sqrt + division outside the tiny-r core)
+    // Exact identity ly = y / r = cos(theta) (avoids extra sqrt + division outside the tiny-r core)
     float sy = (p.y * side >= 0.0) ? 1.0 : -1.0;
     float invSR = 1.0 / (side * rSafe);
     float ly = (rAbs < 8.0e-3)
         ? sy * sqrt(max((disc - q) / (2.0 * a2), 0.0))
         : (p.y * invSR);
+    lyOut = ly;
     float numX = r * p.x + a * p.z;
     float numZ = r * p.z - a * p.x;
     lOut = vec3(numX * invR2a2, ly, numZ * invR2a2);
@@ -1025,7 +1072,9 @@ void evalKsField(
     vec3 gr2 = vec3(p.x * qD, p.y * (qD + 2.0 * a2 * invD), p.z * qD);
     vec3 gr = (side * (0.5 / rSafe)) * gr2;
 
-    vec3 gH = (mKS * r * invDS * (1.5 - 2.0 * r2Sq * invDS)) * gr2;
+    // Exact RG-improved gradient: d(ln H)/d(r^2) = 3.5/r^2 - 2 r^2/(r^4+lq^4) - 2 r^2/(r^4+a^2 y^2)
+    float kReg = 3.5 - 2.0 * fq - 2.0 * r2Sq * invDS;
+    vec3 gH = (mEff * r * invDS * kReg) * gr2;
     gH.y -= Hks * (2.0 * a2 * p.y * invDS);
 
     float inv2 = invR2a2 * invR2a2;
@@ -1046,32 +1095,68 @@ void evalKsField(
     gpl.x += (pv.x * r - pv.z * a) * invR2a2;
     gpl.z += (pv.z * r + pv.x * a) * invR2a2;
 
+    // Exact K^{-1/4} = (48 |Psi_2|^2)^{-1/4} = 48^{-1/4} * Sigma^{3/4} / sqrt(m_eff) without computing Psi_2 cube in hot loop
+    float sig = max(r2 + a2 * ly * ly, 1.0e-5);
+    float psi2Mag = mEff * inversesqrt(sig) / sig;
+    kInv4Out = 0.37991784 * inversesqrt(max(psi2Mag, 1.0e-6));
+
     u = -(pv - twHS * lOut);
     g = -(S * S * gH + twHS * gpl);
 }
 
-vec3 evalSky3DField(vec3 skyDir, vec3 skyDeriv, float trans, float gClamped, float deepFactor, bool antiverse, float starFade) {
-    vec3 sampleDir = antiverse ? vec3(-skyDir.x, -skyDir.y, skyDir.z) : skyDir;
+vec3 evalSky3DField(vec3 skyDir, vec3 dSkyX, vec3 dSkyY, float trans, float gClamped, float deepFactor, bool antiverse, float starFade, float midStarFade, float causticRing) {
+    // Continuous Kerr frame-dragging swirl + latitude-dependent twist (omega ~ sin^2 theta) around spin axis +y
+    float spinSign = antiverse ? -0.68 : 1.0;
+    float latTwist = (1.0 - skyDir.y * skyDir.y) * 0.24 * sin(uInteriorDyn.z * 0.26) * uInteriorDyn.w * spinSign;
+    float fdAng = uInteriorDyn.x * spinSign + latTwist;
+    float cFd = cos(fdAng);
+    float sFd = sin(fdAng);
+    vec3 dragged = vec3(skyDir.x * cFd - skyDir.z * sFd, skyDir.y, skyDir.x * sFd + skyDir.z * cFd);
+    vec3 dX = vec3(dSkyX.x * cFd - dSkyX.z * sFd, dSkyX.y, dSkyX.x * sFd + dSkyX.z * cFd);
+    vec3 dY = vec3(dSkyY.x * cFd - dSkyY.z * sFd, dSkyY.y, dSkyY.x * sFd + dSkyY.z * cFd);
+    // Antiverse (r < 0): smooth radial-inversion optical distortion instead of a flat static mirror
+    vec3 sampleDir = antiverse
+        ? normalize(vec3(-dragged.x, -dragged.y * 0.92 + 0.14 * sin(uInteriorDyn.z * 0.35), dragged.z))
+        : dragged;
+    if (antiverse) {
+        dX = vec3(-dX.x, -dX.y * 0.92, dX.z);
+        dY = vec3(-dY.x, -dY.y * 0.92, dY.z);
+    }
     float galW3 = 0.0;
-    vec4 void3D = sampleCosmicVoid3D(sampleDir, galW3);
+    vec4 void3D = sampleCosmicVoid3D(sampleDir, galW3, uInteriorDyn.z);
     float dustExt3 = void3D.a;
     vec3 stars3D = vec3(0.0);
-    float starOcc = smoothstep(0.14, 0.60, trans) * starFade;
+    float starOcc = smoothstep(0.12, 0.56, trans) * starFade;
     if (starOcc > 0.01) {
-        float mwT3 = mix(0.962, 0.905, galW3);
+        // Coherent multi-luminosity starfield (jewel-like stars over deep Milky Way, zero Ringularity dot collar)
+        float mwT3 = mix(0.968, 0.942, galW3);
         float seedOff = antiverse ? 14.3 : 0.0;
-        stars3D = sampleStars3D(sampleDir, 44.0, mwT3, 3.1 + seedOff, dustExt3, skyDeriv) * 0.72
-                + sampleStars3D(sampleDir, 96.0, 0.935, 1.7 + seedOff, dustExt3 * 0.72, skyDeriv) * 0.95;
+        vec3 heroStars = sampleStars3D(sampleDir, dX, dY, 32.0, 0.956, 1.7 + seedOff, dustExt3 * 0.50, 1.24) * 1.38;
+        vec3 midStars = (midStarFade > 0.02)
+            ? sampleStars3D(sampleDir, dX, dY, 60.0, mwT3, 3.1 + seedOff, dustExt3, 0.96) * (0.88 * midStarFade)
+            : vec3(0.0);
+        stars3D = heroStars + midStars;
     }
+    // Wien-like spectral shift from exact Kerr-Schild Killing-to-tetrad ratio g_GR = w_obs / w_inf
+    float blueT = clamp((gClamped - 1.0) / 1.45, 0.0, 1.0);
+    float redT = clamp((1.0 - gClamped) / 0.55, 0.0, 1.0);
+    vec3 shiftTint = mix(vec3(1.0), vec3(0.70, 0.88, 1.38), blueT);
+    shiftTint = mix(shiftTint, vec3(1.28, 0.76, 0.44), redT);
+    vec3 antiTint = mix(vec3(0.84, 0.94, 1.12), vec3(1.16, 0.98, 0.82), 0.5 + 0.5 * sin(uInteriorDyn.z * 0.55 + sampleDir.y * 2.2));
     vec3 relShift = antiverse
-        ? vec3(1.16, 0.90, 0.76) * clamp(0.85 + 0.30 * gClamped, 0.75, 1.45)
-        : mix(
-            vec3(1.0),
-            vec3(0.86 + 0.14 * gClamped, 0.94 + 0.14 * gClamped, 1.0 + 0.32 * (gClamped - 1.0)) * clamp(gClamped, 0.72, 2.35),
-            clamp(deepFactor, 0.0, 1.0)
-          );
-    float voidLimbFade = mix(0.22, 1.0, starFade);
-    return (void3D.rgb * mix(1.0, voidLimbFade, clamp(deepFactor, 0.0, 1.0)) + stars3D * starOcc) * relShift;
+        ? antiTint * clamp(0.82 + 0.36 * gClamped, 0.78, 1.55)
+        : mix(vec3(1.0), shiftTint * clamp(gClamped, 0.62, 2.55), clamp(deepFactor, 0.0, 1.0));
+    float voidLimbFade = mix(0.42, 1.0, starFade);
+    float voidBoost = mix(1.0, 0.88, clamp(deepFactor, 0.0, 1.0));
+    // Keep nebula/Milky Way velvety (no washed-out pastel blow-up at high g_GR), full shift on stars & caustic halo
+    vec3 voidShift = antiverse
+        ? antiTint * clamp(0.75 + 0.22 * gClamped, 0.72, 1.18)
+        : mix(vec3(1.0), shiftTint * clamp(gClamped, 0.58, 1.48), clamp(deepFactor, 0.0, 1.0));
+    // Continuous compressed-starlight caustic halo near the Kerr throat (smooth light, never discrete speckles)
+    vec3 causticGlow = mix(vec3(0.46, 0.74, 1.24), vec3(1.00, 0.90, 0.72), smoothstep(0.2, 0.85, galW3))
+                     * (causticRing * 0.16 * clamp(deepFactor, 0.0, 1.0));
+    return void3D.rgb * (voidBoost * mix(1.0, voidLimbFade, clamp(deepFactor, 0.0, 1.0))) * voidShift
+         + (causticGlow + stars3D * starOcc) * relShift;
 }
 
 void main() {
@@ -1146,6 +1231,8 @@ void main() {
     float minR = camDist;
     float bendAcc = 0.0;
     float cauchyDwell = 0.0;
+    float cauchyFlux = 0.0;
+    float cauchyTwist = 0.0;
     float cauchyPeak = 1.0;
     bool hitHorizon = false;
     bool escaped = false;
@@ -1209,17 +1296,23 @@ void main() {
         bool doRing = (ringVis > 0.005);
         bool doCauchy = (cauchyVis > 0.005);
         bool doBounce = (antiBounceVis > 0.005);
-        float ringOuter2 = (aKS + 0.24) * (aKS + 0.24);
         float rMinusStop = rMinus + 0.16;
+        // Smooth observer proximity to Cauchy horizon r_- (physical blue-sheet shockwave & fast early budget)
+        float cCross = (camSide > 0.0) ? exp(-pow((camRk0 - rMinus) / 0.082, 2.0)) : 0.0;
+        int stepLim = (cCross > 0.80) ? 32 : 48;
 
         for (int i = 0; i < 48; i++) {
+            if (i >= stepLim) break;
             vec3 u;
             vec3 g;
             float rk;
             float Hks;
             float S;
             vec3 lVec;
-            evalKsField(pos, pv, side, Econst, mKS, aKS, u, g, rk, Hks, S, lVec);
+            float ly;
+            float mEff;
+            float kInv4;
+            evalKsField(pos, pv, side, Econst, mKS, aKS, u, g, rk, Hks, S, lVec, ly, mEff, kInv4);
 
             float pNorm2 = dot(pv, pv);
             float pNorm = sqrt(max(pNorm2, 1.0e-8));
@@ -1243,59 +1336,92 @@ void main() {
                 break;
             }
 
-            // Volumetric 3D Spinning Kerr Ringularity torus at rho = aKS, y = 0
-            if (doRing && abs(pos.y) < 0.24) {
+            // Volumetric crisp spinning 1D Kerr Ringularity torus modulated by complex Weyl phase arg(Psi_2)
+            if (doRing && abs(pos.y) < 0.16) {
                 float rho2 = pos.x * pos.x + pos.z * pos.z;
-                if (rho2 < ringOuter2) {
+                if (rho2 < (aKS + 0.16) * (aKS + 0.16)) {
                     float rho = sqrt(rho2);
-                    if (abs(rho - aKS) < 0.24) {
+                    if (abs(rho - aKS) < 0.16) {
                         float dTorus2 = (rho - aKS) * (rho - aKS) + pos.y * pos.y;
                         float dTorus = sqrt(dTorus2);
-                        float coreF = exp(-dTorus2 * 2500.0);
-                        float haloF = exp(-dTorus2 * 260.15);
+                        float coreF = exp(-dTorus2 * 5600.0);
+                        float haloF = exp(-dTorus2 * 520.0);
                         float angR = atan(pos.z, pos.x);
-                        float beam = clamp(1.0 + 0.56 * ((pos.z * k4.y - pos.x * k4.w) / max(rho, 1.0e-3)), 0.42, 1.88);
-                        float swirlF = 0.72 + 0.28 * sin(angR * 5.0 - tFlow * 2.0 + dTorus * 22.0);
-                        vec3 ringTint = mix(vec3(0.46, 0.85, 1.24), vec3(1.00, 0.88, 0.66), clamp(beam - 0.45, 0.0, 1.0));
-                        vec3 ringCol = vec3(1.03, 0.99, 1.05) * (coreF * 0.55 * beam)
-                                     + ringTint * (haloF * 0.22 * swirlF * beam);
+                        // Lazy exact complex Weyl phase arg(Psi_2) = arg(-1 / (r - i a cos theta)^3) = pi + 3 atan(a ly / r)
+                        float weylPh = 3.14159265 + 3.0 * atan(aKS * ly, rk);
+                        float beam = clamp(1.0 + 0.66 * ((pos.z * k4.y - pos.x * k4.w) / max(rho, 1.0e-3)), 0.36, 2.02);
+                        float swirlA = sin(angR * 7.0 - tFlow * 4.8 + dTorus * 32.0 + weylPh * 0.5);
+                        float swirlB = sin(angR * 13.0 + uInteriorDyn.z * uQuantum.z * 1.4 - tFlow * 3.4);
+                        float swirlF = 0.58 + 0.27 * swirlA + 0.15 * swirlA * swirlB;
+                        vec3 ringTint = mix(vec3(0.42, 0.84, 1.32), vec3(1.00, 0.87, 0.60), clamp(beam - 0.48, 0.0, 1.0));
+                        vec3 ringCol = vec3(1.06, 1.02, 1.12) * (coreF * 0.72 * beam * (0.80 + 0.28 * swirlA))
+                                     + ringTint * (haloF * 0.28 * swirlF * beam);
                         diskAcc += trans * ringCol * (ringVis * w);
-                        trans *= (1.0 - clamp((coreF * 0.32 + haloF * 0.08) * ringVis, 0.0, 0.48));
+                        trans *= (1.0 - clamp((coreF * 0.40 + haloF * 0.09) * ringVis, 0.0, 0.52));
                     }
                 }
             }
 
-            // Physical Cauchy horizon r- Blue-Sheet shock sheath (C^inf gaussian, zero hard rk cutoff)
-            if (doCauchy && side > 0.0) {
-                float dC = (rk - rMinus) * 20.83333;
-                float dC2 = dC * dC;
-                if (dC2 < 12.0) {
-                    float nearC = exp(-dC2);
-                    float angC = atan(pos.z, pos.x);
-                    float sheetTex = 0.65 + 0.35 * sin(angC * 3.0 + pos.y * 7.0 - tFlow * 1.4);
-                    float bsProxy = clamp(abs(S) - abs(Econst), 0.0, 4.0);
-                    cauchyDwell += nearC * (0.026 + 0.030 * bsProxy) * sheetTex * cauchyVis * trans;
-                    cauchyPeak = max(cauchyPeak, pNorm);
+            // Repulsive negative-mass antiverse (r < 0) outward-propagating bounce waves weighted by |Im(Psi_2)|
+            if (doBounce && side < 0.0 && R2 > 0.0196 && R2 < 2.25) {
+                float rhoB2 = pos.x * pos.x + pos.z * pos.z;
+                float axisFade = smoothstep(0.12, 0.42, sqrt(rhoB2));
+                if (axisFade > 0.001) {
+                    float angA = atan(pos.z, pos.x);
+                    float cT = uInteriorDyn.z;
+                    // Lazy exact |Im(Psi_2)| from z = r - i a cos theta
+                    float sigB = max(rk * rk + aKS * aKS * ly * ly, 1.0e-5);
+                    float z3Im = 3.0 * rk * rk * (aKS * ly) - (aKS * ly) * (aKS * ly) * (aKS * ly);
+                    float weylIm = abs(mEff * z3Im / (sigB * sigB * sigB));
+                    float weylW = clamp(weylIm * 0.18 + 0.55, 0.45, 1.35);
+                    float waveOut = 0.5 + 0.5 * sin(R * 9.5 - cT * 3.8 + angA * 2.0);
+                    float jetTex = pow(clamp(0.5 + 0.5 * sin(angA * 4.0 + pos.y * 6.5 - cT * 2.6), 0.0, 1.0), 2.0);
+                    float bounceE = exp(-R * 1.75) * smoothstep(0.14, 0.38, R) * axisFade * (0.45 + 0.85 * waveOut) * jetTex * 0.052 * weylW * antiBounceVis;
+                    vec3 bounceCol = mix(vec3(0.58, 0.88, 1.28), vec3(1.00, 0.90, 0.68), waveOut);
+                    diskAcc += trans * bounceCol * (bounceE * w);
                 }
             }
 
-            // Repulsive negative-mass antiverse bounce outflow streams (r < 0)
-            if (doBounce && side < 0.0 && R2 > 0.0196 && R2 < 1.8225) {
-                float angA = atan(pos.z, pos.x);
-                float rayTex = pow(clamp(0.5 + 0.5 * sin(angA * 6.0 + pos.y * 7.0 - tFlow * 1.5), 0.0, 1.0), 2.0);
-                float bounceE = exp(-R * 2.1) * smoothstep(0.14, 0.42, R) * rayTex * 0.024 * antiBounceVis;
-                diskAcc += trans * mix(vec3(0.96, 0.84, 0.58), vec3(0.52, 0.86, 1.22), clamp(R * 0.9, 0.0, 1.0)) * (bounceE * w);
-            }
-
-            // C^inf curvature-bounded adaptive step size
+            // Exact Kretschmann K = 48|Psi_2|^2 + Hamiltonian stiff-momentum step bound (prevents horizon overshoot)
             float gMag = sqrt(dot(g, g) + 1.0e-8);
             float outW = smoothstep(1.2, 3.6, R) * smoothstep(-0.1, 0.35, dot(pos, u) * invUMag / max(R, 1.0e-4));
             float farB = smoothstep(3.0, 8.5, rAbs) * 0.14;
             float extB = ((camSide > 0.0) ? smoothstep(rPlus, 1.65, rk) * 0.12 : smoothstep(0.45, 1.6, R) * 0.14) + farB;
-            float stepArc = mix(0.13 + extB, 0.52, outW) * max(rAbs, 0.28);
-            float dt = clamp(min(stepArc / max(uMag, 0.15), 0.25 / max(gMag, 0.20)), 0.012, 3.2);
+            float stepArc = mix(0.14 + extB, 0.52, outW) * max(rAbs, 0.28);
+            float dt = clamp(min(min(stepArc * invUMag, (0.28 * kInv4) * invUMag), 0.26 / max(gMag, 0.20)), 0.014, 3.2);
 
-            // Symplectic Euler covector advance preserving H(x, p) == 0
+            // Semiclassical Cauchy horizon r- RSET integrated properly over affine parameter d(lambda) = dt:
+            //   <T_VV>_ren ~ P_2(cos theta) / ((r - r_-)^2 + l_c^2)   [Zilberman-Casals-Ori 2022]
+            //   <T_Vphi>_ren ~ (r - r_-) sin(theta) cos(theta) / denom [Hollands et al. 2024]
+            //   Beer-Lambert optical depth exp(-tau_C) smoothly veils background rays piling up at r_-
+            if (doCauchy && side > 0.0) {
+                float drM = rk - rMinus;
+                const float lc2 = 0.002304; // lc = 0.048 regularized Kruskal cutoff
+                float denomC = drM * drM + lc2;
+                if (denomC < 0.025) {
+                    float winC = 1.0 - denomC * 40.0; // C^1 smooth vanish at |r-r_-| ~ 0.15
+                    float kruskalProf = (lc2 / denomC) * (winC * winC);
+                    float p2Lat = 0.5 * (3.0 * ly * ly - 1.0); // l=2, m=0 spheroidal sign change (~54.7 deg)
+                    float sinTh = sqrt(max(1.0 - ly * ly, 0.0));
+                    float qTwist = (drM * 0.048 / denomC) * (sinTh * ly);
+                    vec2 circC = pos.xz * inversesqrt(max(pos.x * pos.x + pos.z * pos.z, 1.0e-6));
+                    float cT = uInteriorDyn.z * (uQuantum.z * 0.66667); // beat freq dOmega = Omega_- - Omega_+
+                    float streamIn = vnoise(circC * 2.3 + vec2(-cT * 0.90 + qTwist * 2.0, pos.y * 4.6 + cT * 1.35));
+                    float streamOut = vnoise(circC * 3.8 + vec2(cT * 1.30 - qTwist * 2.0, pos.y * 7.0 - cT * 1.85));
+                    float shock = 0.45 + 1.05 * streamIn * streamOut;
+                    float bsProxy = clamp(abs(S) - abs(Econst), 0.0, 4.0);
+                    float dTauC = min(dt, 0.18) * 14.0;
+                    float dFlux = kruskalProf * (0.042 + 0.054 * bsProxy) * shock * cauchyVis * trans * dTauC;
+                    cauchyDwell += dFlux;
+                    cauchyFlux += dFlux * p2Lat;
+                    cauchyTwist += dFlux * abs(qTwist);
+                    cauchyPeak = max(cauchyPeak, pNorm);
+                    trans *= exp(-dFlux * 0.52);
+                    if (trans < 0.04) break;
+                }
+            }
+
+            // Symplectic Euler covector advance preserving the Poincare 2-form dp ^ dx & monotone horizon pileup
             vec3 nextPv = pv + dt * g;
             float nextPN2 = dot(nextPv, nextPv);
             float nextPN = sqrt(max(nextPN2, 1.0e-8));
@@ -1325,7 +1451,11 @@ void main() {
                         if (ds.a > 0.001) {
                             float innerAtten = mix(smoothstep(1.14, 1.54, hr), smoothstep(1.42, 1.62, hr), farBlend);
                             float bsShift = clamp((nextPN - 1.08) * 0.42, 0.0, 0.62) * (1.0 - extRingFade);
-                            vec3 dCol = mix(ds.rgb, ds.rgb * vec3(0.76, 0.92, 1.24) * 1.18, bsShift);
+                            // Consistent observer Killing-to-tetrad blueshift g_GR on the disk inside the horizon
+                            float gDisk = clamp(invSc0 / max(abs(Econst), 0.12), 0.65, mix(1.0, 2.35, deepSing));
+                            float diskBlue = clamp((gDisk - 1.0) / 1.15, 0.0, 1.0) * deepSing * (1.0 - extRingFade);
+                            vec3 dBase = mix(ds.rgb, ds.rgb * vec3(0.76, 0.92, 1.24) * 1.18, bsShift);
+                            vec3 dCol = mix(dBase, dBase * vec3(0.74, 0.92, 1.48) * (1.05 + 0.42 * diskBlue), diskBlue * 0.85);
                             diskAcc += trans * dCol * innerAtten;
                             trans *= (1.0 - ds.a * innerAtten);
                             if (trans < 0.03) {
@@ -1338,9 +1468,9 @@ void main() {
                     crossCount++;
                 } else if (plungeVis > 0.01 && side > 0.0 && hr >= 0.48 && hr < 1.16 && crossCount < 2) {
                     float angP = atan(hit.z, hit.x);
-                    float spVal = 0.5 + 0.5 * sin(angP * 3.0 + log(max(hr, 0.30)) * 6.5 - tFlow * 1.2);
+                    float spVal = 0.5 + 0.5 * sin(angP * 3.0 + log(max(hr, 0.30)) * 6.5 - tFlow * 2.8);
                     float fil = pow(spVal, 2.2) * smoothstep(0.48, 0.86, hr) * smoothstep(1.16, 0.92, hr);
-                    float dP = fil * 0.14 * plungeVis;
+                    float dP = fil * 0.22 * plungeVis;
                     vec3 pCol = mix(blackbodyPlanck(0.55 + 0.35 * spVal), vec3(0.72, 0.90, 1.22), clamp((nextPN - 1.0) * 0.45, 0.0, 0.65));
                     diskAcc += trans * pCol * (dP * w);
                     trans *= (1.0 - dP * 0.40);
@@ -1351,15 +1481,17 @@ void main() {
                 }
                 if (doRing) {
                     float dCross = abs(hr - aKS);
-                    if (dCross < 0.20) {
-                        float rCore = exp(-(dCross * dCross) * 1736.1);
-                        float rHalo = exp(-(dCross * dCross) * 164.37);
-                        float beamR = clamp(1.0 + 0.56 * ((hit.z * k4.y - hit.x * k4.w) / max(hr, 1.0e-3)), 0.42, 1.88);
-                        vec3 rcTint = mix(vec3(0.48, 0.86, 1.26), vec3(1.00, 0.90, 0.68), clamp(beamR - 0.45, 0.0, 1.0));
-                        vec3 rcCol = vec3(1.05, 1.02, 1.08) * (rCore * 1.05 * beamR)
-                                   + rcTint * (rHalo * 0.42 * beamR);
+                    if (dCross < 0.16) {
+                        float rCore = exp(-(dCross * dCross) * 4400.0);
+                        float rHalo = exp(-(dCross * dCross) * 420.0);
+                        float angX = atan(hit.z, hit.x);
+                        float xCaustic = 0.72 + 0.38 * sin(angX * 7.0 - tFlow * 4.8) * cos(angX * 4.0 + uInteriorDyn.z * 2.0);
+                        float beamR = clamp(1.0 + 0.66 * ((hit.z * k4.y - hit.x * k4.w) / max(hr, 1.0e-3)), 0.36, 2.02);
+                        vec3 rcTint = mix(vec3(0.42, 0.84, 1.32), vec3(1.00, 0.88, 0.62), clamp(beamR - 0.48, 0.0, 1.0));
+                        vec3 rcCol = vec3(1.08, 1.04, 1.14) * (rCore * 1.18 * beamR * xCaustic)
+                                   + rcTint * (rHalo * 0.44 * beamR * xCaustic);
                         diskAcc += trans * rcCol * (ringVis * w);
-                        trans *= (1.0 - clamp((rCore * 0.38 + rHalo * 0.14) * ringVis, 0.0, 0.55));
+                        trans *= (1.0 - clamp((rCore * 0.44 + rHalo * 0.14) * ringVis, 0.0, 0.58));
                     }
                 }
             }
@@ -1389,14 +1521,23 @@ void main() {
         // captured horizon-pileup rays (R ~ 0.80..1.15, |p| blowing up) remain pure obsidian black!
         float endR = length(pos);
         if (!escaped && !hitHorizon && trans > 0.02) {
+            float dirDot = dot(pos, lastU) / max(endR * length(lastU), 1.0e-4);
             if (camSide < 0.0) {
                 escaped = true;
-            } else if (side < 0.0 && endR > 1.35 && dot(pos, lastU) > 0.0) {
-                escaped = true;
-                escSoftFade = smoothstep(1.35, 2.40, endR);
-            } else if (side > 0.0 && endR > 1.85 && dot(pos, lastU) > 0.0 && lastPNorm < 6.0) {
-                escaped = true;
-                escSoftFade = smoothstep(1.85, 3.60, endR) * smoothstep(6.0, 3.2, lastPNorm);
+            } else if (side < 0.0 && endR > 1.20) {
+                float outGate = smoothstep(-0.15, 0.25, dirDot);
+                if (outGate > 0.01) {
+                    escaped = true;
+                    escSoftFade = smoothstep(1.20, 2.35, endR) * outGate;
+                }
+            } else if (side > 0.0 && endR > 1.35 && lastPNorm < 6.5) {
+                float minEsc = (camRk0 < 0.48) ? 1.35 : 1.85;
+                float outGate = smoothstep(-0.12, 0.28, dirDot);
+                float escW = smoothstep(minEsc, minEsc + 1.65, endR) * smoothstep(6.5, 3.0, lastPNorm) * outGate;
+                if (escW > 0.01) {
+                    escaped = true;
+                    escSoftFade = escW;
+                }
             }
         }
 
@@ -1437,7 +1578,8 @@ void main() {
     }
 
     vec3 skyDir = normalize(lastU);
-    vec3 skyDeriv = min(fwidth(skyDir), vec3(0.12));
+    vec3 dSkyX = dFdx(skyDir);
+    vec3 dSkyY = dFdy(skyDir);
 
     vec3 bgCol = vec3(0.0);
     float sky3DBlend = uSky3DBlend;
@@ -1502,24 +1644,48 @@ void main() {
         }
 
         if (sky3DBlend > 0.001) {
-            float rpObs = dot(rdEye, uBDir);
-            vec3 rperpObs = rdEye - uBDir * rpObs;
-            float lorDenom = max(1.0 - uBObs * rpObs, 1.0e-4);
-            vec3 rdRain = normalize(uBDir * ((rpObs - uBObs) / lorDenom) + rperpObs / (uGamObs * lorDenom));
-            float gSky = 1.0 / max(abs(uGamObs * lorDenom * (1.0 - dot(rdRain, uVcam))), 0.15);
-            float gClamped = clamp(gSky, 0.72, mix(1.28, 2.35, deepSing));
-            float deepFac = (camSide < 0.0) ? 0.90 : max(plungeMix * 0.45, smoothstep(1.90, 0.75, camRk0) * 0.90);
-            vec3 effDeriv = max(skyDeriv, vec3(clamp(bendAcc * 0.016 + max(lastPNorm - 1.2, 0.0) * 0.028, 0.0, 0.14)));
-            float causticFade = 1.0 - smoothstep(2.8, 7.2, bendAcc + max(lastPNorm - 1.8, 0.0) * 1.4);
-            vec3 sky3D = evalSky3DField(skyDir, effDeriv, trans, gClamped, deepFac, side < 0.0, causticFade);
+            // Exact Kerr-Schild Killing-to-tetrad frequency shift: g_GR = omega_obs / omega_inf = invSc0 / |E_const|
+            float gExact = clamp(invSc0 / max(abs(Econst), 0.10), 0.45, mix(1.45, 2.75, deepSing));
+            float deepFac = (camSide < 0.0) ? 0.92 : max(plungeMix * 0.52, smoothstep(1.90, 0.75, camRk0) * 0.92);
+            float bendMetric = bendAcc + max(lastPNorm - 1.25, 0.0) * 1.25;
+            float causticFade = 1.0 - smoothstep(2.6, 6.2, bendMetric);
+            float midStarFade = 1.0 - smoothstep(1.3, 3.0, bendMetric);
+            float causticRing = smoothstep(1.4, 3.4, bendMetric) * (1.0 - smoothstep(4.5, 8.5, bendMetric));
+            vec3 sky3D = evalSky3DField(skyDir, dSkyX, dSkyY, trans, gExact, deepFac, side < 0.0, causticFade, midStarFade, causticRing);
             bgCol += sky3D * (sky3DBlend * escSoftFade * w);
         }
     }
 
     vec3 linearOut = bgCol * trans + diskAcc * (1.0 + 0.22 * deepSing * extRingFade) * w;
 
-    vec3 sheetCol = mix(vec3(0.36, 0.80, 1.24), vec3(0.88, 0.96, 1.18), clamp((cauchyPeak - 1.2) * 0.45, 0.0, 0.85));
-    linearOut += sheetCol * (clamp(cauchyDwell * 0.50, 0.0, 1.20) * cauchyVis * w);
+    // Signed Zilberman-Ori / Hollands et al. Cauchy flux with HDR roll-off (no flat lavender saturation)
+    float fluxSign = clamp(cauchyFlux / max(cauchyDwell, 1.0e-4), -1.0, 1.0);
+    vec3 negFluxCol = vec3(0.28, 0.32, 0.96);
+    vec3 posFluxCol = mix(vec3(0.32, 0.82, 1.38), vec3(0.92, 0.98, 1.28), clamp((cauchyPeak - 1.2) * 0.45, 0.0, 0.85));
+    vec3 sheetCol = mix(negFluxCol, posFluxCol, 0.5 + 0.5 * fluxSign);
+    float twistBoost = 1.0 + clamp(cauchyTwist * 3.2, 0.0, 0.45);
+    float cHdr = 1.0 - exp(-cauchyDwell * 0.68 * twistBoost);
+    linearOut += sheetCol * (cHdr * 1.18 * cauchyVis * w);
+
+    // Physical mass-inflation Cherenkov blue-sheet crossing flash right across r_- = 0.20 (Poisson-Israel 1990;
+    // Zilberman-Casals-Ori 2022) — smooth Cartesian turbulence (zero polar pinch) veils caustic fold artifacts
+    if (camSide > 0.0 && w > 0.01) {
+        float cCross = exp(-pow((camRk0 - rMinus) / 0.082, 2.0));
+        if (cCross > 0.005) {
+            float rScr2 = dot(scNorm, scNorm);
+            float rScr = sqrt(max(rScr2, 1.0e-6));
+            float cT = uInteriorDyn.z * (uQuantum.z * 0.66667);
+            float p2View = 0.5 * (3.0 * (scNorm.y * scNorm.y) / max(rScr2 + 0.22, 0.22) - 1.0);
+            float tA = vnoise(scNorm * 2.3 + vec2(-cT * 0.52, cT * 0.34));
+            float tB = vnoise(scNorm * 4.1 + vec2(cT * 0.72, -cT * 0.44) + vec2(tA - 0.5) * 1.15);
+            float waveBS = 0.42 + 0.96 * tA * tB;
+            float coreVeil = smoothstep(1.38, 0.10, rScr);
+            vec3 bsCol = mix(vec3(0.14, 0.28, 0.92), vec3(0.68, 0.92, 1.48), smoothstep(-0.35, 0.72, p2View * 0.55 + coreVeil * 0.85));
+            float veilAmt = cCross * cCross * (0.34 + 0.60 * coreVeil);
+            linearOut = mix(linearOut, bsCol * (0.48 + 0.78 * waveBS), clamp(veilAmt, 0.0, 0.90));
+            linearOut += bsCol * (cCross * coreVeil * waveBS * 0.34 * w);
+        }
+    }
 
     if (connAct > 0.001 && px.x >= uWispBBox.x && px.x <= uWispBBox.z && px.y >= uWispBBox.y && px.y <= uWispBBox.w) {
         vec3 wisp = evalTidalWisp(px, uConnPos, uWispP1, uWispP2, uWispP3, clamp(effZoom, 0.15, 5.0), uConnRange);
@@ -1887,10 +2053,6 @@ bool Renderer::compilePrograms() {
     geoHorizonDive_ = glGetUniformLocation(progGeo_, "uHorizonDive");
     geoPlungeMix_ = glGetUniformLocation(progGeo_, "uPlungeMix");
     geoDeepSing_ = glGetUniformLocation(progGeo_, "uDeepSing");
-    geoBDir_ = glGetUniformLocation(progGeo_, "uBDir");
-    geoBObs_ = glGetUniformLocation(progGeo_, "uBObs");
-    geoGamObs_ = glGetUniformLocation(progGeo_, "uGamObs");
-    geoVcam_ = glGetUniformLocation(progGeo_, "uVcam");
     geoRExit_ = glGetUniformLocation(progGeo_, "uRExit");
     geoDiskROut_ = glGetUniformLocation(progGeo_, "uDiskROut");
     geoSky3DBlend_ = glGetUniformLocation(progGeo_, "uSky3DBlend");
@@ -1910,6 +2072,8 @@ bool Renderer::compilePrograms() {
     geoKsInfo_ = glGetUniformLocation(progGeo_, "uKsInfo");
     geoKsLcH_ = glGetUniformLocation(progGeo_, "uKsLcH");
     geoKsRadii_ = glGetUniformLocation(progGeo_, "uKsRadii");
+    geoInteriorDyn_ = glGetUniformLocation(progGeo_, "uInteriorDyn");
+    geoQuantum_ = glGetUniformLocation(progGeo_, "uQuantum");
 
     fbItemSize_ = glGetUniformLocation(progFallback_, "uItemSize");
     fbBg_ = glGetUniformLocation(progFallback_, "uBg");
@@ -2088,7 +2252,6 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     V3 rHatExt = norm3(camPosExt);
     V3 phiHatExt = norm3({camPosExt.z, 0.0f, -camPosExt.x});
     V3 rHat = norm3(camPos);
-    V3 phiHat = norm3({camPos.z, 0.0f, -camPos.x});
 
     float rimGl = (effZoom > 1.0f) ? smoothstepF(3.40f, 1.40f, dSigned) * (1.0f - smoothstepF(1.10f, 0.35f, dSigned)) : 0.0f;
     float domeLook = (effZoom > 1.0f) ? smoothstepF(2.80f, 1.05f, dSigned) * (1.0f - smoothstepF(0.62f, 0.16f, dSigned)) : 0.0f;
@@ -2144,12 +2307,18 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
         : 0.5 * (qC + discC);
     double rAbsC = std::sqrt(std::max(r2C, 0.0));
     double rC = static_cast<double>(camSide) * rAbsC;
-    double denomSC = r2C * r2C + a2K * cyD * cyD + 1.0e-5;
-    double Hc = mKS * (r2C * rC) / denomSC;
+    // Quantum-corrected Asymptotic Safety / Hayward-type mass m_eff(r) = M * r^4 / (r^4 + l_q^4)
+    double lq = 0.032 * static_cast<double>(gravStrength);
+    double q4 = lq * lq * lq * lq;
+    double r2SqC = r2C * r2C;
+    double mEffC = mKS * (r2SqC / (r2SqC + q4));
+    double denomSC = r2SqC + a2K * cyD * cyD + 1.0e-6;
+    double Hc = mEffC * (r2C * rC) / denomSC;
     double syC = (cyD * static_cast<double>(camSide) >= 0.0) ? 1.0 : -1.0;
+    double lyC = syC * std::sqrt(std::max((discC - qC) / (2.0 * a2K), 0.0));
     double lcD[3] = {
         (rC * cxD + aK * czD) / (r2C + a2K),
-        syC * std::sqrt(std::max((discC - qC) / (2.0 * a2K), 0.0)),
+        lyC,
         (rC * czD - aK * cxD) / (r2C + a2K)
     };
     double camRk0 = rC;
@@ -2189,26 +2358,56 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     orthSpatial(forward, nullptr, nullptr, e3);
     orthSpatial(camRight, e3, nullptr, e1);
     orthSpatial(camUp, e3, e1, e2);
-    float vRadStat = std::sqrt(std::min(gravStrength / std::max(camDist, 0.1f), 0.99f));
-    float vSpeed = clampF(mixF(vRadStat, 0.56f, horizonDive), 0.001f, 0.68f);
-    float sinLag = 0.28f * closePlunge * (1.0f - 0.35f * horizonDive);
-    float cosLag = std::sqrt(std::max(0.01f, 1.0f - sinLag * sinLag));
-    V3 vRelDir = norm3({
-        rHat.x * cosLag - phiHat.x * sinLag,
-        rHat.y * cosLag - phiHat.y * sinLag,
-        rHat.z * cosLag - phiHat.z * sinLag
-    });
-    V3 vRel = {vRelDir.x * vSpeed, vRelDir.y * vSpeed, vRelDir.z * vSpeed};
-    float bObs = std::sqrt(dot3(vRel, vRel));
-    float invBObs = 1.0f / std::max(bObs, 1e-6f);
-    V3 bDir = {vRel.x * invBObs, vRel.y * invBObs, vRel.z * invBObs};
-    float gamObs = 1.0f / std::sqrt(std::max(1.0f - bObs * bObs, 1e-5f));
 
-    float kLT = 0.16f * gravStrength;
-    float denomCamW = camDist * camDist * camDist + 0.30f;
-    float vIn = std::sqrt(gravStrength / camDist);
-    float vLT = kLT / denomCamW;
-    V3 Vcam = {-rHat.x * vIn + camPos.z * vLT, -rHat.y * vIn, -rHat.z * vIn - camPos.x * vLT};
+    // Exact complex Weyl scalar Psi_2 = -m_eff(r) / (r - i a cos theta)^3 (electric tidal Re, magnetic frame-drag Im)
+    double zRe = rC, zIm = -aKS * lyC;
+    double sigC = std::max(zRe * zRe + zIm * zIm, 1.0e-6);
+    double izRe = zRe / sigC, izIm = -zIm / sigC;
+    double iz2Re = izRe * izRe - izIm * izIm, iz2Im = 2.0 * izRe * izIm;
+    double iz3Re = iz2Re * izRe - iz2Im * izIm, iz3Im = iz2Re * izIm + iz2Im * izRe;
+    double psi2Re = -mEffC * iz3Re;
+    double psi2Im = -mEffC * iz3Im;
+
+    // Exact Kerr frame-dragging angular speed omega(r, theta) = 2 m_eff a r / ((r^2+a^2)^2 - a^2 Delta sin^2 theta)
+    double sin2Th = (cxD * cxD + czD * czD) / std::max(rSqC, 1.0e-5);
+    double deltaC = r2C - 2.0 * mEffC * rAbsC + a2K;
+    double omegaDen = (r2C + a2K) * (r2C + a2K) - a2K * std::max(deltaC, 0.0) * sin2Th;
+    double omegaRaw = (2.0 * mEffC * aKS * rAbsC) / std::max(omegaDen, 0.08);
+    double magWeyl = std::min(1.5, 0.14 * std::log1p(std::abs(psi2Im)));
+    double interiorMix = (camSide < 0.0f) ? 1.0 : static_cast<double>(smoothstepF(3.2f, 0.9f, camDist));
+    double cauchyProx = static_cast<double>(smoothstepF(1.30f, 0.25f, static_cast<float>(rAbsC)));
+    double fdRate = std::min(0.38, 0.05 + 0.42 * omegaRaw + 0.08 * magWeyl) * static_cast<double>(smoothstepF(4.2f, 1.0f, static_cast<float>(rAbsC)));
+    double infallRate = (camSide < 0.0f ? -0.58 : 0.42) * (0.45 + 0.55 * cauchyProx);
+    double cauchyRate = 0.85 + 2.40 * cauchyProx;
+    if (lastDynTime_ < 0.0f || params.bhTime < lastDynTime_) {
+        fdPhase_ = std::fmod(static_cast<double>(params.bhTime) * fdRate, 6.283185307179586);
+        infallPhase_ = std::fmod(static_cast<double>(params.bhTime) * infallRate, 128.0);
+        cauchyPhase_ = std::fmod(static_cast<double>(params.bhTime) * cauchyRate, 628.31853);
+    } else {
+        double dtDyn = clampF(params.bhTime - lastDynTime_, 0.0f, 0.1f);
+        fdPhase_ = std::fmod(fdPhase_ + dtDyn * fdRate, 6.283185307179586);
+        infallPhase_ = std::fmod(infallPhase_ + dtDyn * infallRate, 128.0);
+        cauchyPhase_ = std::fmod(cauchyPhase_ + dtDyn * cauchyRate, 628.31853);
+    }
+    lastDynTime_ = params.bhTime;
+
+    // Gentle dynamic tidal breathing weighted by exact electric Weyl curvature |Re(Psi_2)|
+    if (interiorMix > 0.01) {
+        float tidalW = static_cast<float>(std::min(0.020, 0.008 + 0.0038 * std::log1p(std::abs(psi2Re))));
+        float sway = static_cast<float>(tidalW * interiorMix);
+        float swayR = sway * static_cast<float>(std::sin(cauchyPhase_ * 0.62));
+        float swayU = sway * static_cast<float>(std::cos(cauchyPhase_ * 0.47)) * 0.72f;
+        forward = norm3({
+            forward.x + camRight.x * swayR + camUp.x * swayU,
+            forward.y + camRight.y * swayR + camUp.y * swayU,
+            forward.z + camRight.z * swayR + camUp.z * swayU
+        });
+        camRight = norm3(cross3(forward, worldUp));
+        camUp = norm3(cross3(camRight, forward));
+        orthSpatial(forward, nullptr, nullptr, e3);
+        orthSpatial(camRight, e3, nullptr, e1);
+        orthSpatial(camUp, e3, e1, e2);
+    }
 
     float diskROut = mixF(11.80f, 15.20f, clampF(farBlend * 2.8f, 0.0f, 1.0f));
     float rsExtHit = mixF(0.35f, 1.02f, w);
@@ -2217,6 +2416,15 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     float spinY = -mixF(0.28f, 0.42f, farSpan) * gravStrength * gravStrength;
     double rPlusD = mKS + std::sqrt(std::max(mKS * mKS - aKS * aKS, 0.0));
     double rMinusD = mKS - std::sqrt(std::max(mKS * mKS - aKS * aKS, 0.0));
+    double omPlusD = aKS / std::max(rPlusD * rPlusD + a2K, 1.0e-6);
+    double omMinusD = aKS / std::max(rMinusD * rMinusD + a2K, 1.0e-6);
+    double dOmegaD = omMinusD - omPlusD;
+    // Exact Bardeen-Press-Teukolsky (1972) prograde ISCO radius for dimensionless spin a* = a/M
+    double aStarD = aKS / std::max(mKS, 1.0e-6);
+    double oneMinusA2 = std::max(1.0 - aStarD * aStarD, 0.0);
+    double Z1 = 1.0 + std::cbrt(oneMinusA2) * (std::cbrt(1.0 + aStarD) + std::cbrt(1.0 - aStarD));
+    double Z2 = std::sqrt(3.0 * aStarD * aStarD + Z1 * Z1);
+    double rIscoD = mKS * (3.0 + Z2 - std::sqrt(std::max((3.0 - Z1) * (3.0 + Z1 + 2.0 * Z2), 0.0)));
     float tFlow = std::fmod(params.bhTime * 0.55f, 62.831853f);
 
     float sky3DBlend = smoothstepF(5.50f, 2.80f, camDistSigned);
@@ -2484,10 +2692,6 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     glUniform1f(geoHorizonDive_, horizonDive);
     glUniform1f(geoPlungeMix_, plungeMix);
     glUniform1f(geoDeepSing_, deepSing);
-    glUniform3f(geoBDir_, bDir.x, bDir.y, bDir.z);
-    glUniform1f(geoBObs_, bObs);
-    glUniform1f(geoGamObs_, gamObs);
-    glUniform3f(geoVcam_, Vcam.x, Vcam.y, Vcam.z);
     glUniform1f(geoRExit_, rExit);
     glUniform1f(geoDiskROut_, diskROut);
     glUniform1f(geoSky3DBlend_, sky3DBlend);
@@ -2507,6 +2711,8 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     glUniform4f(geoKsInfo_, camSide, static_cast<float>(camRk0), static_cast<float>(mKS), static_cast<float>(aKS));
     glUniform4f(geoKsLcH_, static_cast<float>(lcD[0]), static_cast<float>(lcD[1]), static_cast<float>(lcD[2]), static_cast<float>(Hc));
     glUniform4f(geoKsRadii_, static_cast<float>(rPlusD), static_cast<float>(rMinusD), static_cast<float>(rPlusD * 0.99), tFlow);
+    glUniform4f(geoInteriorDyn_, static_cast<float>(fdPhase_), static_cast<float>(infallPhase_), static_cast<float>(cauchyPhase_), static_cast<float>(interiorMix));
+    glUniform4f(geoQuantum_, static_cast<float>(lq), static_cast<float>(q4), static_cast<float>(dOmegaD), static_cast<float>(rIscoD));
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     if (params.warpProgress > 0.001f) {

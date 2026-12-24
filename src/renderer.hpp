@@ -107,13 +107,12 @@ private:
     GLint geoInvHalfMinDim_ = -1, geoEffZoom_ = -1, geoFarBlend_ = -1;
     GLint geoCamDist_ = -1, geoTiltCS_ = -1, geoCamPos_ = -1, geoForward_ = -1, geoCamRight_ = -1, geoCamUp_ = -1;
     GLint geoViewHalfAngle_ = -1, geoOptZoom_ = -1, geoGravStrength_ = -1, geoClosePlunge_ = -1, geoHorizonDive_ = -1, geoPlungeMix_ = -1, geoDeepSing_ = -1;
-    GLint geoBDir_ = -1, geoBObs_ = -1, geoGamObs_ = -1, geoVcam_ = -1;
     GLint geoRExit_ = -1, geoDiskROut_ = -1;
     GLint geoSky3DBlend_ = -1, geoDesktopDiveFade_ = -1, geoEin2DFade_ = -1, geoStarPxScale_ = -1;
     GLint geoConnAct_ = -1, geoConnImpactXZ_ = -1;
     GLint geoWispP1_ = -1, geoWispP2_ = -1, geoWispP3_ = -1, geoWispBBox_ = -1;
     GLint geoKsE0_ = -1, geoKsE1_ = -1, geoKsE2_ = -1, geoKsE3_ = -1, geoKsInfo_ = -1;
-    GLint geoKsLcH_ = -1, geoKsRadii_ = -1;
+    GLint geoKsLcH_ = -1, geoKsRadii_ = -1, geoInteriorDyn_ = -1, geoQuantum_ = -1;
 
     GLint fbItemSize_ = -1, fbBg_ = -1, fbFg_ = -1, fbOpacity_ = -1;
 
@@ -130,6 +129,10 @@ private:
     bool outIsBgra_ = true, outHasAlpha_ = false;
     bool desktopStaticBaked_ = false;
     ColorRGBA bakedBgCol_{0.0f, 0.0f, 0.0f, -1.0f};
+    float lastDynTime_ = -1.0f;
+    double fdPhase_ = 0.0;
+    double infallPhase_ = 0.0;
+    double cauchyPhase_ = 0.0;
 
     struct TetherCache {
         bool valid = false;
