@@ -132,19 +132,43 @@ void UiCairo::syncNodes(const std::vector<WifiNet>& nets, double logicalW, doubl
             double rRatio = std::max(0.85, oa.orbitRadiusX / std::max(1.0, baseRx));
             oa.orbitSpeed = 0.022 / std::pow(rRatio, 1.5);
             oa.orbitYBias = sl.yBias * sy;
+            oa.pullFactor = u.net.inUse ? 1.0 : 0.0;
             it = assignedOrbits_.emplace(u.net.ssid, oa).first;
+        } else if (it->second.pullFactor < 0.0) {
+            it->second.pullFactor = u.net.inUse ? 1.0 : 0.0;
         }
 
         u.orbitRadiusX = it->second.orbitRadiusX;
         u.orbitAngle0 = it->second.orbitAngle0;
         u.orbitSpeed = it->second.orbitSpeed;
         u.orbitYBias = it->second.orbitYBias;
+        u.pullBlend = it->second.pullFactor;
         double dx = std::cos(u.orbitAngle0) * u.orbitRadiusX;
         double dy = std::sin(u.orbitAngle0) * u.orbitRadiusX * 0.56 + u.orbitYBias;
         u.relX = dx;
         u.relY = dy;
         nodes_.push_back(std::move(u));
     }
+}
+
+bool UiCairo::advancePull(double dt, const std::string& targetSsid, bool pullingIn) {
+    bool changed = false;
+    double alpha = 1.0 - std::exp(-3.4 * std::max(0.0, dt));
+    for (auto& u : nodes_) {
+        double goal = (u.net.inUse || (pullingIn && u.net.ssid == targetSsid)) ? 1.0 : 0.0;
+        auto it = assignedOrbits_.find(u.net.ssid);
+        double cur = (it != assignedOrbits_.end() && it->second.pullFactor >= 0.0) ? it->second.pullFactor : u.pullBlend;
+        double next = cur + (goal - cur) * alpha;
+        if (std::fabs(goal - next) < 0.002) next = goal;
+        if (std::fabs(next - cur) > 1e-4) {
+            changed = true;
+        }
+        u.pullBlend = next;
+        if (it != assignedOrbits_.end()) {
+            it->second.pullFactor = next;
+        }
+    }
+    return changed;
 }
 
 void UiCairo::computeNodePos(
@@ -167,18 +191,19 @@ void UiCairo::computeNodePos(
 
     double exclRx = std::max(logicalW * 0.34, minDim * 0.60) * zoom;
     double exclRy = (minDim * 0.28) * zoom;
-    double minFactor = u.net.inUse ? 0.62 : 1.06;
-    if (u.net.inUse) {
-        lx *= 0.60;
-        ly *= 0.60;
-    }
+    double p = clampVal(u.pullBlend, 0.0, 1.0);
+    double minFactor = 1.06 - 0.44 * p;
+    double orbScale = 1.0 - 0.40 * p;
+    lx *= orbScale;
+    ly *= orbScale;
     double eNorm = std::hypot(lx / std::max(1.0, exclRx), ly / std::max(1.0, exclRy));
     if (eNorm < minFactor) {
         double push = minFactor / std::max(0.05, eNorm);
         lx *= push;
         ly *= push;
-    } else if (u.net.inUse && eNorm > 0.68) {
-        double pull = 0.68 / eNorm;
+    } else if (p > 0.001 && eNorm > 0.68) {
+        double softCap = eNorm + (0.68 - eNorm) * p;
+        double pull = softCap / eNorm;
         lx *= pull;
         ly *= pull;
     }
@@ -203,6 +228,22 @@ bool UiCairo::getConnectedScreenPos(
 ) const {
     for (const auto& u : nodes_) {
         if (u.net.inUse) {
+            computeNodePos(u, logicalW, logicalH, surfOffsetX, surfOffsetY, bhZoom, bhTilt, bhTime, outX, outY);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UiCairo::getStarScreenPos(
+    const std::string& ssid,
+    double logicalW, double logicalH,
+    double surfOffsetX, double surfOffsetY,
+    double bhZoom, double bhTilt, double bhTime,
+    double& outX, double& outY
+) const {
+    for (const auto& u : nodes_) {
+        if (u.net.ssid == ssid) {
             computeNodePos(u, logicalW, logicalH, surfOffsetX, surfOffsetY, bhZoom, bhTilt, bhTime, outX, outY);
             return true;
         }

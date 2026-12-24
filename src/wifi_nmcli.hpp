@@ -42,6 +42,10 @@ public:
     void clearError() { statusError = false; }
     void clearStatus() { statusMsg.clear(); statusError = false; }
 
+    bool isConnecting() const { return busy && actKind_ == ActionKind::Connect; }
+    bool isDisconnecting() const { return busy && actKind_ == ActionKind::Disconnect; }
+    const std::string& activeTarget() const { return actTarget_; }
+
 private:
     enum class ActionKind { None, Connect, Disconnect, Radio };
 

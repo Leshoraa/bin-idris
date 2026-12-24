@@ -26,6 +26,8 @@ int main(int argc, char** argv) {
     std::string previewOut;
     float previewTime = 3.2f;
     float previewZoom = 1.0f;
+    float connStart = 0.0f;
+    float connEnd = 1.05f;
     if (const char* envMode = std::getenv("BH_MODE")) {
         modeStr = envMode;
     }
@@ -38,6 +40,10 @@ int main(int argc, char** argv) {
             previewTime = std::strtof(argv[++i], nullptr);
         } else if (std::strcmp(argv[i], "--preview-zoom") == 0 && i + 1 < argc) {
             previewZoom = std::strtof(argv[++i], nullptr);
+        } else if (std::strcmp(argv[i], "--conn-start") == 0 && i + 1 < argc) {
+            connStart = std::strtof(argv[++i], nullptr);
+        } else if (std::strcmp(argv[i], "--conn-end") == 0 && i + 1 < argc) {
+            connEnd = std::strtof(argv[++i], nullptr);
         }
     }
 
@@ -87,6 +93,8 @@ int main(int argc, char** argv) {
         rp.connY = static_cast<float>(connY);
         rp.connActive = hasConn;
         rp.connStrength = 1.0f;
+        rp.connStart = connStart;
+        rp.connEnd = connEnd;
         rp.snapReady = true;
         rp.drawUi = true;
         rp.bgCol = pal.color("background", "#04030A", 1.0f);

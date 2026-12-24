@@ -6,28 +6,31 @@ Wayland/Hyprland Wi-Fi manager and desktop gravitational lensing overlay built o
 
 ![Bin Idris Deep Zoom](assets/bin-idris-zoom.jpg)
 
-![Bin Idris Live Overlay](assets/bin-idris-live.jpg)
+![Bin Idris Horizon Approach](assets/bin-idris-horizon.jpg)
+
+![Bin Idris Live Tidal Stream](assets/bin-idris-live.jpg)
 
 ![Bin Idris Cosmic Zoom Out](assets/bin-idris-zoom-out.jpg)
 
-- **Live Deep Zoom**: [`assets/bin-idris-zoom.jpg`](assets/bin-idris-zoom.jpg)
-- **Live Hyprland Overlay (Default)**: [`assets/bin-idris-live.jpg`](assets/bin-idris-live.jpg)
-- **Live Cosmic Zoom Out**: [`assets/bin-idris-zoom-out.jpg`](assets/bin-idris-zoom-out.jpg)
-- **Headless Offscreen Render**: [`assets/bin-idris-preview.png`](assets/bin-idris-preview.png)
+- **Deep Plunge (`14.0x`)**: [`assets/bin-idris-zoom.jpg`](assets/bin-idris-zoom.jpg)
+- **Horizon Approach (`6.5x`)**: [`assets/bin-idris-horizon.jpg`](assets/bin-idris-horizon.jpg)
+- **Tidal Stream Macro (`1.85x`)**: [`assets/bin-idris-live.jpg`](assets/bin-idris-live.jpg)
+- **Default Orbit (`1.0x`)**: [`assets/bin-idris-preview.png`](assets/bin-idris-preview.png)
+- **Cosmic Zoom Out (`0.35x`)**: [`assets/bin-idris-zoom-out.jpg`](assets/bin-idris-zoom-out.jpg)
 
 ## Features
 
-- **3D Kerr-Relativistic Geodesic Ray-Marcher (GLES 3.0)**
-  - Null geodesic integration with Lense-Thirring frame-dragging (`r < 5.5`), prograde/retrograde critical impact asymmetry (`critR`, `rsHit`), analytical weak-field Einstein deflection on sky-skip rays, and Lyapunov-compressed `n=1` / `n=2` photon ring caustics with prismatic dispersion.
-- **Keplerian Accretion Disk & Magnetized Corona**
-  - Differential Keplerian shear (`omegaKep`), analytical divergence-free curl turbulence (`fbmGrad3` + `fbmGrad2`), Novikov-Thorne thermal dissipation (`ntStress`), Planckian blackbody color grading (`blackbodyPlanck`), exact relativistic `g`-factor beaming and gravitational redshift, dark silicate absorption lanes (`darkLane`), and coiling magnetized corona wisps (`corFil`).
+- **3D Relativistic Geodesic Ray-Marcher & HDR Bloom (GLES 3.0)**
+  - Null geodesic integration using Velocity-Verlet Schwarzschild Binet equations with Kerr Lense-Thirring frame-dragging (`spinJ`), prograde/retrograde critical impact asymmetry (`critR`), razor-sharp `n=1` / `n=2` photon ring caustics, and a 5-level Dual-Kawase HDR bloom + ACES filmic composite pipeline (`renderHdrComposite`).
+- **Keplerian Accretion Disk & Multi-Scale Turbulence (`sampleDisk`)**
+  - Differential Keplerian shear (`omegaKep`), analytical curl turbulence (`fbmGrad2`), Page–Thorne and Novikov–Thorne radial flux balance, Planckian blackbody color grading (`blackbodyPlanck`), gravitational redshift + Doppler beaming (`g`), and continuous logarithmic multi-octave Zoom LOD (`deepBillow`, `deepFil`).
 - **Dynamic Cosmic Web, Starfield & Gravitational Lensing**
-  - Drifting Zel'dovich / dendritic Milky Way dust corridor (`sampleCosmicVoid`) with Barnard dark nebula extinction (`dustExt`), multi-tier Salpeter IMF starfield with asynchronous per-star scintillation and orbiting binary stars (`starLayerLensed`), tangential Einstein lensing, dynamic Einstein arcs (`sampleEinsteinArcs`), and live desktop lensing via `ext-image-copy-capture-v1`.
-- **Roche Tidal Disruption Stream & Orbiting SSID Stars (`Cairo` + `Pango`)**
-  - Discovered Wi-Fi networks (`nmcli`) orbit smoothly outside the exclusion ellipse with Harvard spectral coloring and optical hairline diffraction crosses.
-  - The connected SSID projects a prolate Roche L1 photosphere bulge and braided hydrodynamic plasma/dust stream (`evalTidalWisp`) feeding a 3D circularization bow shock and spiral wake (`impactFlare`, `spiralWake`) inside the accretion disk.
+  - Drifting Milky Way dust corridor (`sampleCosmicVoid`) with dark nebula extinction (`dustExt`), multi-tier Salpeter IMF starfield with per-star scintillation and binary systems (`starLayerLensed`), dynamic Einstein arcs (`sampleEinsteinArcs`), 3D sky transition during horizon plunge, and live desktop lensing via `ext-image-copy-capture-v1`.
+- **Roche Tidal Plasma Stream & Orbiting SSID Stars (`Cairo` + `Pango`)**
+  - Discovered Wi-Fi networks (`nmcli`) glide smoothly along Keplerian orbits (`UiCairo::advancePull`) outside the exclusion ellipse with Harvard spectral coloring and optical hairline diffraction spikes.
+  - Connected SSIDs channel a braided cubic-Bezier plasma stream (`evalTidalWisp`, `cubicBezierSigned`) tangentially into a 3D circularization bow shock and spiral wake (`impactFlare`, `spiralWake`), with directional `uConnRange` emergence from the star on connect and inward gravitational drain on disconnect.
 - **Dynamic Wallust Integration & Hyprland Modes**
-  - Watches `~/.config/waybar/wallust/colors-waybar.css` via `inotify` and supports `--mode wifi`, `--mode surf`, `--mode surf-pin`, and headless `--render-preview <out.png>`.
+  - Watches `~/.config/waybar/wallust/colors-waybar.css` via `inotify` and supports `--mode wifi`, `--mode surf`, `--mode surf-pin`, and headless `--render-preview <out.png>` (`--preview-zoom`, `--preview-time`, `--conn-start`, `--conn-end`).
 
 ## Build & Install
 

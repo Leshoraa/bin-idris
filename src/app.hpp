@@ -79,10 +79,17 @@ private:
     float targetBhZoom_ = 1.0f;
     double bhLogZoom_ = 0.0;
     double targetBhLogZoom_ = 0.0;
+    enum class ConnAnim { None, Emerging, Connected, Draining };
     float connX_ = 0.0f;
     float connY_ = 0.0f;
     float connAlpha_ = 0.0f;
+    float connStart_ = 0.0f;
+    float connEnd_ = 1.05f;
     bool connHasInit_ = false;
+    bool firstWifiScanDone_ = false;
+    ConnAnim connAnim_ = ConnAnim::None;
+    std::string connSsid_;
+    std::string pendingConnSsid_;
     float surfSpeed_ = 0.0f;
     double autoSurfCloseAt_ = 0.0;
     double nextWindowSyncAt_ = 0.0;

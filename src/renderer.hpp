@@ -29,6 +29,8 @@ struct RenderParams {
     float connY = 0.0f;
     bool connActive = false;
     float connStrength = 1.0f;
+    float connStart = 0.0f;
+    float connEnd = 1.05f;
     bool hasPanned = false;
     bool snapReady = false;
     bool drawUi = false;
@@ -99,7 +101,7 @@ private:
 
     GLint geoTex_ = -1, geoItemSize_ = -1, geoCenter_ = -1, geoTime_ = -1;
     GLint geoWarp_ = -1, geoTilt_ = -1, geoZoom_ = -1, geoTint_ = -1;
-    GLint geoFlipY_ = -1, geoConnPos_ = -1, geoConnActive_ = -1;
+    GLint geoFlipY_ = -1, geoConnPos_ = -1, geoConnActive_ = -1, geoConnRange_ = -1;
 
     GLint fbItemSize_ = -1, fbBg_ = -1, fbFg_ = -1, fbOpacity_ = -1;
 

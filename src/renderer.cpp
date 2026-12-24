@@ -192,6 +192,13 @@ uniform vec3 uTint;
 uniform int uFlipY;
 uniform vec2 uConnPos;
 uniform float uConnActive;
+uniform vec2 uConnRange;
+
+float streamWindow(float s, vec2 range) {
+    float headW = 1.0 - smoothstep(range.y - 0.11, range.y + 0.02, s);
+    float tailW = smoothstep(range.x - 0.08, range.x + 0.10, s);
+    return headW * tailW;
+}
 
 vec2 sampUv(vec2 uv) {
     return (uFlipY != 0) ? vec2(uv.x, 1.0 - uv.y) : uv;
@@ -725,18 +732,24 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
         float impR = length(connImpactXZ);
         float impAng = atan(connImpactXZ.y, connImpactXZ.x);
         float impDist = length(hit.xz - connImpactXZ);
-        float impactFlare = exp(-(impDist * impDist) / 2.6) * (0.50 + 0.50 * wispDetail);
+        float winImp = streamWindow(0.38, uConnRange);
+        float impactFlare = exp(-(impDist * impDist) / 3.4) * (0.55 + 0.45 * wispDetail) * winImp;
 
         float dAng = mod(ang - impAng + 6.2831853, 6.2831853);
-        float wakeEnv = smoothstep(0.0, 0.25, dAng) * exp(-pow(dAng / 1.65, 1.7)) * (1.0 - smoothstep(1.55, 2.75, dAng));
-        float rSpiral = mix(impR, rISCO + 0.72, smoothstep(0.0, 2.25, dAng));
-        float wSpiral = mix(0.88, 2.05, smoothstep(0.0, 1.90, dAng));
+        float sWake = 0.36 + clamp(dAng / 2.35, 0.0, 1.0) * 0.64;
+        float winWake = streamWindow(sWake, uConnRange);
+        float surgeHead = exp(-pow((sWake - (uConnRange.y - 0.03)) / 0.07, 2.0)) * (1.0 - smoothstep(0.92, 1.04, uConnRange.y)) * step(0.02, uConnRange.y);
+        float surgeTail = exp(-pow((sWake - (uConnRange.x + 0.03)) / 0.07, 2.0)) * smoothstep(0.01, 0.15, uConnRange.x) * (1.0 - smoothstep(0.96, 1.05, uConnRange.x));
+        float wakeEnv = smoothstep(0.0, 0.22, dAng) * exp(-pow(dAng / 1.75, 1.65)) * (1.0 - smoothstep(1.60, 2.65, dAng));
+        float rSpiral = mix(impR, rISCO + 0.64, smoothstep(0.0, 2.25, dAng));
+        float wSpiral = mix(0.92, 1.95, smoothstep(0.0, 1.90, dAng));
         float dr = (r - rSpiral) / wSpiral;
-        float spiralWake = exp(-dr * dr) * wakeEnv * mix(0.45 + 0.55 * wispDetail, (0.35 + 0.65 * silkRibbons) * (0.45 + 0.55 * wispFar), farBlend);
+        float spiralWake = exp(-dr * dr) * wakeEnv * mix(0.45 + 0.55 * wispDetail, (0.35 + 0.65 * silkRibbons) * (0.45 + 0.55 * wispFar), farBlend)
+                         * (winWake + 0.55 * (surgeHead + surgeTail));
 
-        float accreteBoost = (impactFlare * mix(0.95, 1.24, farBlend) + spiralWake * mix(0.72, 0.92, farBlend)) * connActive;
+        float accreteBoost = (impactFlare * mix(0.95, 1.18, farBlend) + spiralWake * mix(0.75, 0.96, farBlend)) * connActive;
         density += accreteBoost * innerEdge;
-        impactHeat = clamp((impactFlare * mix(0.55, 0.74, farBlend) + spiralWake * mix(0.38, 0.46, farBlend)) * connActive, 0.0, 0.84);
+        impactHeat = clamp((impactFlare * mix(0.50, 0.68, farBlend) + spiralWake * mix(0.36, 0.44, farBlend)) * connActive, 0.0, 0.84);
     }
 
     float silkSpec = (pow(clamp(silkRibbons * wispFar, 0.0, 1.0), 2.1) + dustKnots * 0.34) * radialCoreFar * outerFade * farBlend;
@@ -818,16 +831,18 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
     return vec4(emit, alpha * bendAliasGate);
 }
 
-vec3 quadBezierSigned(vec2 p, vec2 a, vec2 b, vec2 c) {
+vec3 cubicBezierSigned(vec2 p, vec2 a, vec2 b, vec2 c, vec2 d) {
     float bestD2 = 1e20;
     float bestT = 0.0;
     float bestSign = 1.0;
-    const int N = 12;
+    const int N = 16;
     vec2 prev = a;
     for (int i = 1; i <= N; i++) {
         float t = float(i) / float(N);
         float u = 1.0 - t;
-        vec2 cur = u * u * a + 2.0 * u * t * b + t * t * c;
+        float u2 = u * u;
+        float t2 = t * t;
+        vec2 cur = (u2 * u) * a + (3.0 * u2 * t) * b + (3.0 * u * t2) * c + (t2 * t) * d;
         vec2 pa = p - prev;
         vec2 ba = cur - prev;
         float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
@@ -843,66 +858,72 @@ vec3 quadBezierSigned(vec2 p, vec2 a, vec2 b, vec2 c) {
     return vec3(sqrt(bestD2) * bestSign, bestT, sqrt(bestD2));
 }
 
-vec3 evalTidalWisp(vec2 px, vec2 centerPx, vec2 starPx, vec2 diskEdge, vec2 diskVel, float zoom, vec3 tintMul) {
-    float chordLen = length(diskEdge - starPx);
-    // Point radially from L1 toward BH initially, curving tangentially along disk rotation into diskEdge
+vec3 evalTidalWisp(vec2 px, vec2 centerPx, vec2 starPx, vec2 diskEdge, vec2 diskVel, float zoom, vec3 tintMul, vec2 connRange) {
+    float chordLen = max(length(diskEdge - starPx), 1.0);
+    vec2 dirEdge = normalize(diskEdge - starPx);
     vec2 toBh = normalize(centerPx - starPx);
-    vec2 p1 = starPx + toBh * (chordLen * 0.38);
-    vec2 p2 = diskEdge - diskVel * (chordLen * 0.32);
-    vec2 ctrl = mix(p1, p2, 0.50);
+    vec2 p1 = starPx + normalize(mix(toBh, dirEdge, 0.62)) * (chordLen * 0.34);
+    vec2 p2 = diskEdge - diskVel * (chordLen * 0.28);
+    vec2 p3 = diskEdge + diskVel * (chordLen * 0.48);
 
-    vec2 mn = min(min(starPx, ctrl), diskEdge) - vec2(72.0 * zoom);
-    vec2 mx = max(max(starPx, ctrl), diskEdge) + vec2(72.0 * zoom);
+    vec2 mn = min(min(starPx, p1), min(p2, p3)) - vec2(56.0 * zoom);
+    vec2 mx = max(max(starPx, p1), max(p2, p3)) + vec2(56.0 * zoom);
     if (px.x < mn.x || px.x > mx.x || px.y < mn.y || px.y > mx.y) return vec3(0.0);
 
-    vec3 bInfo = quadBezierSigned(px, starPx, ctrl, diskEdge);
+    vec3 bInfo = cubicBezierSigned(px, starPx, p1, p2, p3);
     float sDist = bInfo.x;
     float t = bInfo.y;
 
-    float flow = t * (4.4 + 2.0 * t) - mod(uTime * 0.48, 600.0);
-    vec3 gFlow = fbmGrad2(vec2(flow, sDist * 0.032));
+    float sPipe = t * 0.56;
+    float win = streamWindow(sPipe, connRange);
+    float headFlare = exp(-pow((sPipe - (connRange.y - 0.02)) / 0.055, 2.0)) * (1.0 - smoothstep(0.86, 1.02, connRange.y)) * step(0.015, connRange.y);
+    float tailFlare = exp(-pow((sPipe - (connRange.x + 0.02)) / 0.065, 2.0)) * smoothstep(0.01, 0.14, connRange.x) * (1.0 - smoothstep(0.92, 1.04, connRange.x));
+    if (win + headFlare + tailFlare <= 0.002) return vec3(0.0);
+
+    float flow = t * (5.2 + 3.0 * t) - mod(uTime * 0.92, 600.0);
+    vec3 gFlow = fbmGrad2(vec2(flow, sDist * 0.045));
     float warp1 = gFlow.x;
     float warp2 = clamp(0.5 + gFlow.y * 0.14 - gFlow.z * 0.10, 0.0, 1.0);
 
-    float rootLock = smoothstep(0.0, 0.14, t);
-    // Blend cleanly into the bright disk rim shock at t -> 1 instead of snapping off in black void
-    float envEnd = 1.0 - smoothstep(0.84, 1.00, t) * 0.45;
-    float spread = pow(clamp(t, 0.0, 1.0), 0.90) * mix(0.52, 1.35, smoothstep(0.25, 0.95, t));
-    float midArch = sin(t * 3.14159);
+    float rootLock = smoothstep(0.0, 0.12, t);
+    float envEnd = 1.0 - smoothstep(0.40, 0.96, t);
+    float midBell = sin(clamp(t, 0.0, 1.0) * 3.14159);
+    float zScale = max(0.75, zoom * 0.95);
 
-    float waveS = ((warp1 - 0.5) * 9.5 * midArch + (warp2 - 0.5) * 5.0 * spread) * rootLock;
-    float dCore = sDist - waveS * 0.42;
-    float l1Pinch = mix(2.4, 0.85, smoothstep(0.0, 0.22, t)) * mix(1.0, 1.35, smoothstep(0.45, 0.95, t));
-    float coreW = l1Pinch * max(0.75, zoom * 0.95);
-    float starPull = 1.0 - smoothstep(0.0, 0.36, t);
+    float waveS = ((warp1 - 0.5) * 6.0 * midBell + (warp2 - 0.5) * 3.6 * smoothstep(0.15, 0.78, t)) * rootLock;
+    float dCore = sDist - waveS * 0.45;
+    float widthCurve = mix(1.85, 1.0, smoothstep(0.0, 0.20, t)) * mix(1.0, 3.8, smoothstep(0.32, 0.90, t));
+    float coreW = widthCurve * zScale;
+    float coreFade = 1.0 - smoothstep(0.28, 0.74, t) * 0.68;
     float coreThread = exp(-(dCore * dCore) / max(coreW * coreW, 0.35))
-                     * (0.52 + 0.48 * smoothstep(0.18, 0.86, warp1)) * (0.45 + 0.55 * starPull);
+                     * (0.58 + 0.42 * smoothstep(0.16, 0.86, warp1)) * coreFade;
 
-    float strands = 0.0;
-    for (int k = 0; k < 4; k++) {
+    float filaments = 0.0;
+    float braidAmp = mix(1.0, 5.4, smoothstep(0.16, 0.82, t)) * zScale;
+    float phaseShift = mod(uTime * 2.2, 62.831853);
+    for (int k = 0; k < 3; k++) {
         float fk = float(k);
-        float sideK = fk - 1.5;
-        float branchSpread = (10.5 * spread) * (0.50 + 0.50 * warp1) + (warp2 - 0.5) * 5.5 * rootLock;
-        float dk = sDist - waveS * (0.60 + 0.10 * fk) - sideK * branchSpread;
-        float wk = mix(0.68, 2.25, spread) * max(0.75, zoom * 0.95);
-        float shred = smoothstep(0.18, 0.84, vnoise(vec2(flow * (1.20 + 0.20 * fk) + fk * 2.3, sDist * 0.060 + fk)));
-        strands += exp(-(dk * dk) / max(wk * wk, 0.25)) * shred * (0.42 - 0.04 * abs(sideK));
+        float braidOff = sin(t * 8.5 - phaseShift + fk * 2.094395) * braidAmp;
+        float df = dCore - braidOff * (0.68 + 0.32 * warp1);
+        float wf = mix(0.85, 3.40, smoothstep(0.15, 0.88, t)) * zScale;
+        float shred = smoothstep(0.16, 0.86, vnoise(vec2(flow * (1.15 + 0.18 * fk) + fk * 2.1, sDist * 0.068 + fk)));
+        filaments += exp(-(df * df) / max(wf * wf, 0.30)) * shred * 0.48;
     }
-    strands *= smoothstep(0.04, 0.22, t);
+    filaments *= smoothstep(0.03, 0.20, t);
 
-    float wakeW = mix(4.2, 13.5, spread) * max(0.75, zoom * 0.95);
-    float wake = exp(-(dCore * dCore) / max(wakeW * wakeW, 1.0)) * smoothstep(0.20, 0.84, warp1) * 0.18;
-    float spark = exp(-(dCore * dCore) / max(coreW * coreW * 2.2, 0.5))
-                * pow(clamp(warp1 * (0.5 + 0.8 * abs(gFlow.z)), 0.0, 1.0), 2.6) * 0.48;
+    float wakeW = mix(3.2, 14.5, smoothstep(0.15, 0.88, t)) * zScale;
+    float wake = exp(-(dCore * dCore) / max(wakeW * wakeW, 1.0)) * smoothstep(0.18, 0.86, warp1) * 0.28;
+    float sparkW = max(coreW * 1.45, 0.9);
+    float spark = exp(-(dCore * dCore) / (sparkW * sparkW)) * (headFlare * 1.35 + tailFlare * 1.15);
 
-    // Color matched identically to outer disk blackbody Planck ramp for 100% seamless merging
-    vec3 colStar = vec3(1.00, 0.93, 0.78);
-    vec3 colMid  = vec3(1.00, 0.70, 0.30);
-    vec3 colDisk = vec3(0.94, 0.44, 0.10);
+    vec3 colStar = vec3(1.00, 0.94, 0.80);
+    vec3 colMid  = vec3(1.00, 0.72, 0.32);
+    vec3 colDisk = vec3(0.96, 0.50, 0.14);
 
-    vec3 streamCol = mix(colMid, colDisk, smoothstep(0.28, 0.90, t));
-    vec3 outCol = mix(colStar, colMid, smoothstep(0.05, 0.48, t)) * (coreThread * 0.74 + wake + spark)
-                + streamCol * (strands * 0.76);
+    vec3 coreCol = mix(colStar, colMid, smoothstep(0.18, 0.65, t));
+    vec3 bodyCol = mix(colStar, mix(colMid, colDisk, smoothstep(0.24, 0.76, t)), smoothstep(0.04, 0.48, t));
+    vec3 outCol = (coreCol * (coreThread * 0.72 + spark * 0.95) + bodyCol * (filaments * 0.82 + wake)) * win
+                + coreCol * (exp(-(dCore * dCore) / max(coreW * coreW * 2.8, 1.0)) * (headFlare * 0.90 + tailFlare * 0.70));
 
     return outCol * tintMul * envEnd;
 }
@@ -1000,9 +1021,9 @@ void main() {
         vec2 relStar = uConnPos - uCenterPx;
         vec2 rotStar = vec2(relStar.x * ct - relStar.y * st, relStar.x * st + relStar.y * ct);
         vec2 scStar = rotStar / (minDim * 0.5 * effZoom);
-        float starAz = atan(scStar.y * 2.8, scStar.x);
-        float impAng = starAz + mix(0.42, 0.24, farSpan);
-        float impR = mix(6.2, 7.6, farSpan);
+        float starAz = atan(scStar.y * 1.45, scStar.x);
+        float impAng = starAz + mix(0.34, 0.24, farSpan);
+        float impR = mix(5.2, 6.2, farSpan);
         connImpactXZ = vec2(cos(impAng), sin(impAng)) * impR;
 
         vec3 imp3D = vec3(connImpactXZ.x, 0.0, connImpactXZ.y);
@@ -1013,7 +1034,9 @@ void main() {
         vec2 rotImp = scImp * (minDim * 0.5);
         connDiskPx = uCenterPx + vec2(rotImp.x * ct + rotImp.y * st, -rotImp.x * st + rotImp.y * ct);
 
-        vec3 imp3D2 = imp3D + vec3(-sin(impAng), 0.0, cos(impAng)) * 0.65;
+        vec3 radDir3D = vec3(cos(impAng), 0.0, sin(impAng));
+        vec3 orbDir3D = vec3(-sin(impAng), 0.0, cos(impAng));
+        vec3 imp3D2 = imp3D + normalize(orbDir3D * 0.86 - radDir3D * 0.42) * 0.65;
         vec3 vCam2 = imp3D2 - camPos;
         float fwd2 = max(dot(vCam2, forward), 0.1);
         vec2 scImp2 = vec2(dot(vCam2, camRight), -dot(vCam2, camUp)) / (fwd2 * viewHalfAngle);
@@ -1241,7 +1264,7 @@ void main() {
     vec3 linearOut = (bgCol * trans + diskAcc * (1.0 + 0.35 * deepSing) * w) * singBlackout;
 
     if (connAct > 0.001) {
-        vec3 wisp = evalTidalWisp(px, uCenterPx, uConnPos, connDiskPx, connDiskVel, clamp(effZoom, 0.15, 5.0), tintMul);
+        vec3 wisp = evalTidalWisp(px, uCenterPx, uConnPos, connDiskPx, connDiskVel, clamp(effZoom, 0.15, 5.0), tintMul, uConnRange);
         float shadowBlock = hitHorizon ? 0.15 : 1.0;
         linearOut += wisp * shadowBlock * connAct;
     }
@@ -1587,6 +1610,7 @@ bool Renderer::compilePrograms() {
     geoFlipY_ = glGetUniformLocation(progGeo_, "uFlipY");
     geoConnPos_ = glGetUniformLocation(progGeo_, "uConnPos");
     geoConnActive_ = glGetUniformLocation(progGeo_, "uConnActive");
+    geoConnRange_ = glGetUniformLocation(progGeo_, "uConnRange");
 
     fbItemSize_ = glGetUniformLocation(progFallback_, "uItemSize");
     fbBg_ = glGetUniformLocation(progFallback_, "uBg");
@@ -1692,6 +1716,7 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     glUniform1i(geoFlipY_, 1);
     glUniform2f(geoConnPos_, params.connX, params.connY);
     glUniform1f(geoConnActive_, params.connActive ? params.connStrength : 0.0f);
+    glUniform2f(geoConnRange_, params.connStart, params.connEnd);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     if (params.warpProgress > 0.001f) {

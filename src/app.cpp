@@ -661,8 +661,10 @@ void App::renderAndCommit() {
     rp.bhZoom = bhZoom_;
     rp.connX = connX_;
     rp.connY = connY_;
-    rp.connActive = (connAlpha_ > 0.005f);
+    rp.connActive = (connAnim_ != ConnAnim::None && connAlpha_ > 0.005f);
     rp.connStrength = connAlpha_;
+    rp.connStart = connStart_;
+    rp.connEnd = connEnd_;
     rp.hasPanned = hasPanned_;
     rp.snapReady = snapReady_;
     rp.drawUi = isWifiMode();
@@ -881,24 +883,108 @@ int App::run() {
         // 100% pure wall-clock delta time so drag/redraw rate never accelerates black hole rotation
         bhTime_ += static_cast<float>(dt);
 
-        // Lock evalTidalWisp origin 1:1 to Connected WiFi star center using synchronized UI time
+        // Directional tidal plasma transitions: emerge from star on connect, drain into BH on disconnect
         if (isWifiMode()) {
-            double syncTime = uiDirty_ ? static_cast<double>(bhTime_) : uiState_.bhTime;
-            double targetConnX = 0.0, targetConnY = 0.0;
-            bool hasConn = ui_.getConnectedScreenPos(
-                logicalW_, logicalH_, surfOffsetX_, surfOffsetY_, bhZoom_, bhTilt_, syncTime, targetConnX, targetConnY
-            );
-            float connSmooth = 1.0f - static_cast<float>(std::exp(-7.0 * dt));
-            if (hasConn) {
-                connX_ = static_cast<float>(targetConnX);
-                connY_ = static_cast<float>(targetConnY);
-                connHasInit_ = true;
-                connAlpha_ += (1.0f - connAlpha_) * connSmooth;
+            std::string usedSsid;
+            for (const auto& n : wifi_.networks) {
+                if (n.inUse) {
+                    usedSsid = n.ssid;
+                    break;
+                }
+            }
+            std::string desiredSsid;
+            if (wifi_.isDisconnecting()) {
+                desiredSsid.clear();
+            } else if (wifi_.isConnecting()) {
+                desiredSsid = wifi_.activeTarget();
             } else {
-                connAlpha_ += (0.0f - connAlpha_) * connSmooth;
-                if (connAlpha_ < 0.005f) {
-                    connAlpha_ = 0.0f;
-                    connHasInit_ = false;
+                desiredSsid = usedSsid;
+            }
+
+            if (!firstWifiScanDone_ && !wifi_.networks.empty()) {
+                firstWifiScanDone_ = true;
+                if (!desiredSsid.empty()) {
+                    connAnim_ = ConnAnim::Connected;
+                    connSsid_ = desiredSsid;
+                    connStart_ = 0.0f;
+                    connEnd_ = 1.05f;
+                    connAlpha_ = 1.0f;
+                    connHasInit_ = true;
+                }
+            } else {
+                if (desiredSsid.empty()) {
+                    pendingConnSsid_.clear();
+                    if (connAnim_ == ConnAnim::Connected || connAnim_ == ConnAnim::Emerging) {
+                        connAnim_ = ConnAnim::Draining;
+                        connStart_ = 0.0f;
+                        connEnd_ = std::max(connEnd_, 0.45f);
+                    }
+                } else if (connAnim_ == ConnAnim::None) {
+                    connAnim_ = ConnAnim::Emerging;
+                    connSsid_ = desiredSsid;
+                    connStart_ = 0.0f;
+                    connEnd_ = 0.0f;
+                    connAlpha_ = 1.0f;
+                } else if ((connAnim_ == ConnAnim::Connected || connAnim_ == ConnAnim::Emerging) && desiredSsid != connSsid_) {
+                    pendingConnSsid_ = desiredSsid;
+                    connAnim_ = ConnAnim::Draining;
+                    connStart_ = 0.0f;
+                    connEnd_ = std::max(connEnd_, 0.45f);
+                } else if (connAnim_ == ConnAnim::Draining && desiredSsid != connSsid_) {
+                    pendingConnSsid_ = desiredSsid;
+                }
+            }
+
+            bool pullingIn = (connAnim_ == ConnAnim::Emerging || connAnim_ == ConnAnim::Connected);
+            if (ui_.advancePull(dt, connSsid_, pullingIn)) {
+                uiDirty_ = true;
+            }
+
+            if (connAnim_ == ConnAnim::Emerging) {
+                connStart_ = 0.0f;
+                connEnd_ += static_cast<float>(dt) * (0.68f + 0.56f * connEnd_);
+                connAlpha_ = 1.0f;
+                if (connEnd_ >= 1.05f) {
+                    connEnd_ = 1.05f;
+                    if (!wifi_.isConnecting()) {
+                        connAnim_ = (usedSsid == connSsid_) ? ConnAnim::Connected : ConnAnim::Draining;
+                    } else {
+                        connAnim_ = ConnAnim::Connected;
+                    }
+                }
+            } else if (connAnim_ == ConnAnim::Connected) {
+                connStart_ = 0.0f;
+                connEnd_ = 1.05f;
+                connAlpha_ = 1.0f;
+            } else if (connAnim_ == ConnAnim::Draining) {
+                connEnd_ = std::min(1.05f, connEnd_ + static_cast<float>(dt) * 1.35f);
+                connStart_ += static_cast<float>(dt) * (0.60f + 1.05f * connStart_);
+                if (connStart_ >= 1.05f) {
+                    if (!pendingConnSsid_.empty()) {
+                        connSsid_ = std::move(pendingConnSsid_);
+                        pendingConnSsid_.clear();
+                        connAnim_ = ConnAnim::Emerging;
+                        connStart_ = 0.0f;
+                        connEnd_ = 0.0f;
+                        connAlpha_ = 1.0f;
+                    } else {
+                        connAnim_ = ConnAnim::None;
+                        connSsid_.clear();
+                        connStart_ = 0.0f;
+                        connEnd_ = 1.05f;
+                        connAlpha_ = 0.0f;
+                        connHasInit_ = false;
+                    }
+                }
+            }
+
+            if (connAnim_ != ConnAnim::None && !connSsid_.empty()) {
+                double syncTime = uiDirty_ ? static_cast<double>(bhTime_) : uiState_.bhTime;
+                double targetConnX = 0.0, targetConnY = 0.0;
+                if (ui_.getStarScreenPos(connSsid_, logicalW_, logicalH_, surfOffsetX_, surfOffsetY_, bhZoom_, bhTilt_, syncTime, targetConnX, targetConnY)) {
+                    connX_ = static_cast<float>(targetConnX);
+                    connY_ = static_cast<float>(targetConnY);
+                    connHasInit_ = true;
                 }
             }
         }
