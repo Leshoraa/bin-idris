@@ -85,7 +85,6 @@ void CaptureSlot::destroyWaylandObjects() {
 
 namespace {
 
-// --- ext_image_copy_capture_frame_v1 listeners ---
 void frameTransform(void*, ext_image_copy_capture_frame_v1*, uint32_t) {}
 void frameDamage(void*, ext_image_copy_capture_frame_v1*, int32_t, int32_t, int32_t, int32_t) {}
 void framePresTime(void*, ext_image_copy_capture_frame_v1*, uint32_t, uint32_t, uint32_t) {}
@@ -112,7 +111,6 @@ const ext_image_copy_capture_frame_v1_listener kFrameListener = {
     .failed = frameFailed,
 };
 
-// --- ext_image_copy_capture_session_v1 listeners ---
 void sessBufferSize(void* data, ext_image_copy_capture_session_v1*, uint32_t w, uint32_t h) {
     auto* slot = static_cast<CaptureSlot*>(data);
     slot->reqWidth = w;
@@ -153,7 +151,6 @@ const ext_image_copy_capture_session_v1_listener kSessionListener = {
     .stopped = sessStopped,
 };
 
-// --- ext_foreign_toplevel_handle_v1 listeners ---
 void tlClosed(void* data, ext_foreign_toplevel_handle_v1* h) {
     auto* tl = static_cast<ForeignToplevel*>(data);
     tl->closed = true;

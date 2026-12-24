@@ -148,7 +148,6 @@ void main() {
     float Rs = max(baseRs, 1.0) * (0.25 + 0.75 * w);
     float u = r / max(Rs, 1.0);
 
-    // --- Pass 1: Live Schwarzschild + Darwin + Kerr Gravitational Lensing ---
     float rE = Rs * 1.88;
     float rFalloff = min(res.x, res.y) * 0.42 * (0.75 + 0.25 * zoom);
     float env = 1.0 / (1.0 + pow(max(r / max(rFalloff, 1.0), 0.0), 2.6));
@@ -190,7 +189,6 @@ void main() {
     float starMask = horizonFade * smoothstep(Rs * 1.12, Rs * 1.42, r) * w;
     bgCol += tintCol * (stars * starMask);
 
-    // --- Pass 2: Monochrome-Platinum Tilted Gargantua Black Hole ---
     float bhScale = 0.84 + 0.16 * w;
     vec2 bhSize = vec2(bhW, bhH) * bhScale;
     vec2 bhUv = (px - centerPx) / max(bhSize, vec2(1.0)) + vec2(0.5);

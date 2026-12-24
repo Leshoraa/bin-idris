@@ -77,9 +77,6 @@ inline std::string homeDir() {
     return (h && h[0]) ? std::string(h) : "/tmp";
 }
 
-// -----------------------------------------------------------------------------
-// Minimal JSON parser helpers (handles objects, arrays, strings, numbers, bools)
-// -----------------------------------------------------------------------------
 namespace mini_json {
 
 inline void skipWs(const std::string& s, size_t& i) {

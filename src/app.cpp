@@ -822,7 +822,6 @@ bool App::init() {
         hypr_.isBridgeConnected() ? 1 : 0
     );
 
-    // Initial transparent frame while output snapshot captures
     renderAndCommit();
     wl_display_flush(display_);
     return true;
@@ -834,7 +833,6 @@ int App::run() {
         double dt = clampVal(now - lastTickTime_, 0.0, 0.05);
         lastTickTime_ = now;
 
-        // Reveal once output snapshot arrives (or after 250ms fallback), and keep accepting late snapshot readiness
         if (!snapReady_ && screencopy_.outputReady()) {
             snapReady_ = true;
         }
@@ -853,7 +851,6 @@ int App::run() {
             }
         }
 
-        // Smooth warpProgress animation
         if (shown_ || closing_) {
             float t = static_cast<float>((now - animStartTime_) / animDuration_);
             float e = easeOutCubic(t);
@@ -867,7 +864,6 @@ int App::run() {
             }
         }
 
-        // Persistent Black Hole center + camera orbit/zoom smooth damping
         float mk = 1.0f - static_cast<float>(std::exp(-16.0 * dt));
         float prevX = surfOffsetX_, prevY = surfOffsetY_, prevTilt = bhTilt_;
         double prevLogZoom = bhLogZoom_;
@@ -913,26 +909,22 @@ int App::run() {
             uiDirty_ = true;
         }
 
-        // Auto-surf close timer
         if (isAutoSurf() && autoSurfCloseAt_ > 0.0 && now >= autoSurfCloseAt_ && !closing_) {
             autoSurfCloseAt_ = 0.0;
             requestSmoothClose();
         }
 
-        // Blink password caret
         if (isWifiMode() && uiState_.promptMode == "password" && (now - lastBlinkToggle_) >= 0.52) {
             lastBlinkToggle_ = now;
             uiState_.caretVisible = !uiState_.caretVisible;
             uiDirty_ = true;
         }
 
-        // Retry bridge if disconnected
         if (!hypr_.isBridgeConnected() && now >= nextBridgeRetryAt_) {
             nextBridgeRetryAt_ = now + 1.0;
             hypr_.connectBridge();
         }
 
-        // Refresh window list periodically in Surf modes (WiFi mode uses single static output snapshot)
         if (!isWifiMode() && now >= nextWindowSyncAt_) {
             nextWindowSyncAt_ = now + 0.5;
             syncDesktopAndWindows();
@@ -945,7 +937,6 @@ int App::run() {
             std::string prevMsg = wifi_.statusMsg;
             if (wifi_.tick(now)) {
                 ui_.syncNodes(wifi_.networks, logicalW_, logicalH_);
-                // Auto-close prompt on successful connect/disconnect
                 if (prevBusy && !wifi_.busy && !wifi_.statusError && !uiState_.promptMode.empty()) {
                     closePrompt();
                 }
@@ -955,12 +946,10 @@ int App::run() {
             }
         }
 
-        // Render on vsync cadence
         if (!framePending_) {
             renderAndCommit();
         }
 
-        // Build poll fds
         std::vector<pollfd> pfds;
         int wlFd = wl_display_get_fd(display_);
         pfds.push_back({wlFd, POLLIN, 0});

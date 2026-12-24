@@ -156,7 +156,7 @@ void UiCairo::computeNodePos(
 ) const {
     double cx = logicalW * 0.5 + surfOffsetX;
     double cy = logicalH * 0.5 - 12.0 + surfOffsetY;
-    double zoom = std::max(0.02, bhZoom);
+    double zoom = std::max(0.015, bhZoom);
     double minDim = std::min(logicalW, logicalH);
 
     // Identical smooth Keplerian orbit regardless of Connected status
@@ -187,16 +187,9 @@ void UiCairo::computeNodePos(
     double rx = lx * ca - ly * sa;
     double ry = lx * sa + ly * ca;
 
-    // Keep stars inside viewport at normal zoom, while letting them glide naturally off-screen on deep dive (zoom > 1.25)
-    double marginX = 115.0;
-    double marginY = 62.0;
-    double rawX = cx + rx;
-    double rawY = cy + ry;
-    double clampedX = clampVal(rawX, marginX, std::max(marginX, logicalW - marginX));
-    double clampedY = clampVal(rawY, marginY, std::max(marginY, logicalH - marginY));
-    double edgeLock = clampVal(1.0 - (zoom - 1.25) / 0.65, 0.0, 1.0);
-    outX = clampedX + (rawX - clampedX) * (1.0 - edgeLock);
-    outY = clampedY + (rawY - clampedY) * (1.0 - edgeLock);
+    // Strictly preserve true Keplerian orbit relative to the black hole; never clamp or squeeze against screen edges
+    outX = cx + rx;
+    outY = cy + ry;
 }
 
 bool UiCairo::getConnectedScreenPos(
@@ -323,6 +316,14 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         u.screenX = nx;
         u.screenY = ny;
 
+        if (nx < -260.0 || nx > st.logicalW + 260.0 || ny < -180.0 || ny > st.logicalH + 180.0) {
+            u.hitX = 0.0;
+            u.hitY = 0.0;
+            u.hitW = 0.0;
+            u.hitH = 0.0;
+            continue;
+        }
+
         bool isHovered = (static_cast<int>(i) == st.hoveredNode);
         bool isSelected = (!st.promptMode.empty() && st.selectedSsid == u.net.ssid);
         bool showPill = isHovered || isSelected;
@@ -348,8 +349,6 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_save(cr);
         cairo_translate(cr, nx, ny);
 
-        // 1) Broad Airy scatter halo (prolate Roche tidal photosphere orientation for connected collapsing star)
-        cairo_save(cr);
         if (u.net.inUse) {
             double toBh = std::atan2(bhCy - ny, bhCx - nx);
             cairo_rotate(cr, toBh);
@@ -368,7 +367,6 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_pattern_destroy(outer);
         cairo_restore(cr);
 
-        // 2) Whisper-thin optical telescope diffraction spikes scaled softly with brightness (zero tacky flares)
         double spikeSpan = (u.net.inUse ? 15.0 : (7.0 + sigNorm * 5.0)) * zoomScale;
         double spikeA = (u.net.inUse ? 0.34 : (0.14 + sigNorm * 0.12)) * lum;
         for (int s = 0; s < 2; s++) {
@@ -388,7 +386,6 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             cairo_pattern_destroy(sp);
         }
 
-        // 3) Subtle optical focus ring only when hovered/selected
         if (showPill) {
             double airyR = (u.net.inUse ? 9.5 : 8.0) * zoomScale;
             cairo_new_path(cr);
@@ -398,7 +395,6 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             cairo_stroke(cr);
         }
 
-        // 4) Crisp incandescent pinpoint star core
         double coreR = (u.net.inUse ? 4.2 : (1.5 + sigNorm * 1.4)) * (showPill ? 1.15 : 1.0);
         cairo_pattern_t* core = cairo_pattern_create_radial(0, 0, 0.0, 0, 0, coreR * 1.45);
         cairo_pattern_add_color_stop_rgba(core, 0.0, 1.0, 1.0, 0.99, 1.0);
@@ -410,7 +406,6 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_fill(cr);
         cairo_pattern_destroy(core);
 
-        // 4) Borderless clean monospace typography (pill appears only on hover / select)
         std::string titleLine = u.net.ssid;
         bool boldTitle = u.net.inUse || showPill;
         double titleSize = u.net.inUse ? 12.2 : 11.4;
@@ -449,7 +444,6 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         u.hitH = hitH;
     }
 
-    // 3) Inline Glass Password / Connected Card (anchored to bottom-center of screen)
     promptRect_ = {};
     closeRect_ = {};
     inputRect_ = {};
@@ -545,7 +539,6 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         }
     }
 
-    // 4) Status toast anchored to bottom
     if (!st.statusMsg.empty()) {
         double tw = 0, th = 0;
         measureText(cr, st.statusMsg, 10.0, false, tw, th);
