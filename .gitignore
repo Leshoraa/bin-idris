@@ -1,0 +1,38 @@
+# Build directories
+build/
+cmake-build-*/
+out/
+
+# Compiled binaries and object files
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+wifi-blackhole
+bin-idris
+
+# CMake & Ninja artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile.cmake
+install_manifest.txt
+*.ninja
+.ninja_deps
+.ninja_log
+
+# IDE, LSP & cache
+.cache/
+.vscode/
+.idea/
+compile_commands.json
+compile_flags.txt
+
+# Temporary & OS files
+*.tmp
+*.swp
+*.swo
+*~
+.DS_Store

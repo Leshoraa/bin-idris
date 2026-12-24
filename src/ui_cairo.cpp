@@ -1,0 +1,593 @@
+#include "ui_cairo.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <pango/pangocairo.h>
+
+namespace bh {
+
+namespace {
+
+// Balanced astronomical orbital slots (angle in radians around tilted disk plane, radius scale)
+// Every slot sits cleanly outside the black hole + accretion disk exclusion ellipse.
+struct OrbitSlot {
+    double angle;
+    double radiusScale; // multiplier relative to exclusion semi-major axis
+    double yBias;       // subtle height offset (scaled)
+};
+
+constexpr OrbitSlot kOuterSlots[10] = {
+    { 3.68, 1.06, -18.0 }, // upper-left
+    { 2.48, 1.08,  18.0 }, // lower-left
+    { 0.42, 1.12,  14.0 }, // lower-right
+    { 5.72, 1.10, -14.0 }, // upper-right
+    { 4.38, 1.14, -26.0 }, // top-left
+    { 5.06, 1.14, -24.0 }, // top-right
+    { 1.08, 1.16,  24.0 }, // bottom-right
+    { 1.88, 1.16,  26.0 }, // bottom-left-center
+    { 3.04, 1.18,   0.0 }, // far left
+    { 6.14, 1.18,  -4.0 }, // far right
+};
+
+uint32_t fnv1aHash(const std::string& s) {
+    uint32_t h = 2166136261u;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+std::string makeMasked(size_t len) {
+    std::string s;
+    s.reserve(len * 3);
+    for (size_t i = 0; i < len; i++) s += "•";
+    return s;
+}
+
+size_t utf8CharCount(const std::string& s) {
+    size_t n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) n++;
+    }
+    return n;
+}
+
+} // namespace
+
+UiCairo::~UiCairo() {
+    if (surface_) {
+        cairo_surface_destroy(surface_);
+        surface_ = nullptr;
+    }
+}
+
+void UiCairo::ensureSurface(int w, int h) {
+    if (surface_ && physW_ == w && physH_ == h) return;
+    if (surface_) cairo_surface_destroy(surface_);
+    physW_ = std::max(1, w);
+    physH_ = std::max(1, h);
+    surface_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, physW_, physH_);
+}
+
+void UiCairo::syncNodes(const std::vector<WifiNet>& nets, double logicalW, double logicalH) {
+    nodes_.clear();
+    if (nets.empty()) return;
+    double sy = logicalH / 1000.0;
+    double minDim = std::min(logicalW, logicalH);
+    // Exclusion ellipse framing the black hole + full diagonal accretion disk wings
+    double baseRx = std::max(logicalW * 0.34, minDim * 0.60);
+
+    // Sort deterministically by SSID only for initial slot assignment
+    std::vector<WifiNet> sorted = nets;
+    std::sort(sorted.begin(), sorted.end(), [](const WifiNet& a, const WifiNet& b) {
+        if (a.ssid != b.ssid) return a.ssid < b.ssid;
+        return a.band < b.band;
+    });
+
+    // Track already-used slots from previously assigned SSIDs so existing stars NEVER jump
+    std::vector<bool> slotUsed(10, false);
+    for (const auto& n : sorted) {
+        auto it = assignedOrbits_.find(n.ssid);
+        if (it != assignedOrbits_.end()) {
+            slotUsed[it->second.slotIdx % 10] = true;
+        }
+    }
+
+    size_t nextFreeSlot = 0;
+    for (size_t i = 0; i < sorted.size(); i++) {
+        UiNode u;
+        u.net = sorted[i];
+        auto it = assignedOrbits_.find(u.net.ssid);
+        if (it == assignedOrbits_.end()) {
+            uint32_t h = fnv1aHash(u.net.ssid);
+            size_t preferred = static_cast<size_t>(h % 10u);
+            size_t chosen = preferred;
+            if (slotUsed[chosen]) {
+                bool found = false;
+                for (size_t k = 0; k < 10; k++) {
+                    size_t cand = (preferred + k) % 10;
+                    if (!slotUsed[cand]) {
+                        chosen = cand;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    chosen = nextFreeSlot % 10;
+                }
+            }
+            slotUsed[chosen] = true;
+            nextFreeSlot = chosen + 1;
+
+            const auto& sl = kOuterSlots[chosen];
+            double angJitter = (static_cast<double>((h >> 4) & 0xFFu) / 255.0 - 0.5) * 0.14;
+            double radJitter = 1.0 + (static_cast<double>((h >> 12) & 0xFFu) / 255.0) * 0.08;
+            double ringLayer = 1.0 + static_cast<double>(i / 10) * 0.12;
+
+            OrbitAssign oa;
+            oa.slotIdx = chosen;
+            oa.orbitRadiusX = baseRx * sl.radiusScale * radJitter * ringLayer;
+            oa.orbitAngle0 = sl.angle + angJitter;
+            double rRatio = std::max(0.85, oa.orbitRadiusX / std::max(1.0, baseRx));
+            oa.orbitSpeed = 0.022 / std::pow(rRatio, 1.5);
+            oa.orbitYBias = sl.yBias * sy;
+            it = assignedOrbits_.emplace(u.net.ssid, oa).first;
+        }
+
+        u.orbitRadiusX = it->second.orbitRadiusX;
+        u.orbitAngle0 = it->second.orbitAngle0;
+        u.orbitSpeed = it->second.orbitSpeed;
+        u.orbitYBias = it->second.orbitYBias;
+        double dx = std::cos(u.orbitAngle0) * u.orbitRadiusX;
+        double dy = std::sin(u.orbitAngle0) * u.orbitRadiusX * 0.56 + u.orbitYBias;
+        u.relX = dx;
+        u.relY = dy;
+        nodes_.push_back(std::move(u));
+    }
+}
+
+void UiCairo::computeNodePos(
+    const UiNode& u,
+    double logicalW, double logicalH,
+    double surfOffsetX, double surfOffsetY,
+    double bhZoom, double bhTilt, double bhTime,
+    double& outX, double& outY
+) const {
+    double cx = logicalW * 0.5 + surfOffsetX;
+    double cy = logicalH * 0.5 - 12.0 + surfOffsetY;
+    double zoom = clampVal(bhZoom, 0.45, 2.20);
+    double minDim = std::min(logicalW, logicalH);
+
+    // Identical smooth Keplerian orbit regardless of Connected status
+    double ang = u.orbitAngle0 + bhTime * u.orbitSpeed;
+
+    double lx = std::cos(ang) * u.orbitRadiusX * zoom;
+    double ly = std::sin(ang) * u.orbitRadiusX * 0.56 * zoom + u.orbitYBias * zoom;
+
+    // Enforce elliptical exclusion zone; pull the connected star closer to the outer disk tidal rim
+    double exclRx = std::max(logicalW * 0.34, minDim * 0.60) * zoom;
+    double exclRy = (minDim * 0.28) * zoom;
+    double minFactor = u.net.inUse ? 0.72 : 1.06;
+    if (u.net.inUse) {
+        lx *= 0.68;
+        ly *= 0.68;
+    }
+    double eNorm = std::hypot(lx / std::max(1.0, exclRx), ly / std::max(1.0, exclRy));
+    if (eNorm < minFactor) {
+        double push = minFactor / std::max(0.05, eNorm);
+        lx *= push;
+        ly *= push;
+    }
+
+    // Rotate cleanly with the shader's effective diagonal disk tilt (bhTilt + 0.175 rad)
+    double effectiveTilt = bhTilt + 0.175;
+    double ca = std::cos(-effectiveTilt);
+    double sa = std::sin(-effectiveTilt);
+    double rx = lx * ca - ly * sa;
+    double ry = lx * sa + ly * ca;
+
+    // Keep stars & labels safely inside visible screen bounds
+    double marginX = 115.0;
+    double marginY = 62.0;
+    outX = clampVal(cx + rx, marginX, std::max(marginX, logicalW - marginX));
+    outY = clampVal(cy + ry, marginY, std::max(marginY, logicalH - marginY));
+}
+
+bool UiCairo::getConnectedScreenPos(
+    double logicalW, double logicalH,
+    double surfOffsetX, double surfOffsetY,
+    double bhZoom, double bhTilt, double bhTime,
+    double& outX, double& outY
+) const {
+    for (const auto& u : nodes_) {
+        if (u.net.inUse) {
+            computeNodePos(u, logicalW, logicalH, surfOffsetX, surfOffsetY, bhZoom, bhTilt, bhTime, outX, outY);
+            return true;
+        }
+    }
+    return false;
+}
+
+void UiCairo::drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
+    r = std::min(r, std::min(w, h) * 0.5);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI * 0.5);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI * 0.5, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, M_PI * 1.5);
+    cairo_close_path(cr);
+}
+
+void UiCairo::measureText(cairo_t* cr, const std::string& text, double size, bool bold, double& outW, double& outH) {
+    PangoLayout* layout = pango_cairo_create_layout(cr);
+    PangoFontDescription* fd = pango_font_description_new();
+    pango_font_description_set_family(fd, "JetBrainsMono Nerd Font");
+    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
+    pango_layout_set_font_description(layout, fd);
+    pango_layout_set_text(layout, text.c_str(), -1);
+    PangoRectangle ink {}, log {};
+    pango_layout_get_pixel_extents(layout, &ink, &log);
+    outW = static_cast<double>(log.width);
+    outH = static_cast<double>(log.height);
+    pango_font_description_free(fd);
+    g_object_unref(layout);
+}
+
+void UiCairo::drawText(cairo_t* cr, const std::string& text, double x, double y, double size,
+                       const ColorRGBA& col, bool bold, bool outline, int align) {
+    if (text.empty()) return;
+    PangoLayout* layout = pango_cairo_create_layout(cr);
+    PangoFontDescription* fd = pango_font_description_new();
+    pango_font_description_set_family(fd, "JetBrainsMono Nerd Font");
+    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
+    pango_layout_set_font_description(layout, fd);
+    pango_layout_set_text(layout, text.c_str(), -1);
+
+    PangoRectangle ink {}, log {};
+    pango_layout_get_pixel_extents(layout, &ink, &log);
+    double tx = x;
+    if (align == 1) tx = x - log.width * 0.5;
+    else if (align == 2) tx = x - log.width;
+
+    cairo_save(cr);
+    if (outline) {
+        // Soft multi-radius dark shadow halo for razor-sharp borderless legibility
+        const double offs[][3] = {
+            {-1.5, 0.0, 0.32}, {1.5, 0.0, 0.32}, {0.0, -1.5, 0.32}, {0.0, 1.5, 0.32},
+            {-0.8, 0.8, 0.45}, {0.8, 0.8, 0.45}, {0.0, 1.0, 0.52}
+        };
+        for (const auto& d : offs) {
+            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, d[2] * col.a);
+            cairo_move_to(cr, tx + d[0], y + d[1]);
+            pango_cairo_show_layout(cr, layout);
+        }
+    }
+    cairo_set_source_rgba(cr, col.r, col.g, col.b, col.a);
+    cairo_move_to(cr, tx, y);
+    pango_cairo_show_layout(cr, layout);
+    cairo_restore(cr);
+
+    pango_font_description_free(fd);
+    g_object_unref(layout);
+}
+
+void UiCairo::render(const UiState& st, const WallustPalette& pal) {
+    ensureSurface(st.physW, st.physH);
+    cairo_t* cr = cairo_create(surface_);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_restore(cr);
+
+    double sx = static_cast<double>(physW_) / std::max(1.0, st.logicalW);
+    double sy = static_cast<double>(physH_) / std::max(1.0, st.logicalH);
+    cairo_scale(cr, sx, sy);
+
+    const ColorRGBA fg = pal.color("foreground", "#F2EFE8", 1.0f);
+    const ColorRGBA bg = pal.color("background", "#06050E", 1.0f);
+    const ColorRGBA pri = pal.color("primary", "#D6B782", 1.0f);
+    const ColorRGBA col8 = pal.color("color8", "#2B2942", 1.0f);
+
+    double cx = st.logicalW * 0.5;
+    double cy = st.logicalH * 0.5 - 12.0;
+    double bhCx = cx + st.surfOffsetX;
+    double bhCy = cy + st.surfOffsetY;
+    double bhW = std::min(st.logicalW * 0.65, 1040.0) * clampVal(st.bhZoom, 0.45, 2.20);
+
+    // Event horizon click region for rescan
+    double coreSz = std::round(bhW * 0.21);
+    coreRect_ = {
+        bhCx - coreSz * 0.5,
+        bhCy - coreSz * 0.5,
+        coreSz,
+        coreSz
+    };
+
+    // Astronomical pinpoint stars — ZERO X-flares, ZERO vector connector lines!
+    // (The Roche-lobe tidal dust/gas wisp is rendered directly in the GPU GLSL shader
+    // so it matches the volumetric accretion disk turbulence seamlessly at 60 FPS.)
+    for (size_t i = 0; i < nodes_.size(); i++) {
+        auto& u = nodes_[i];
+        double nx = 0.0, ny = 0.0;
+        computeNodePos(u, st.logicalW, st.logicalH, st.surfOffsetX, st.surfOffsetY, st.bhZoom, st.bhTilt, st.bhTime, nx, ny);
+        u.screenX = nx;
+        u.screenY = ny;
+
+        bool isHovered = (static_cast<int>(i) == st.hoveredNode);
+        bool isSelected = (!st.promptMode.empty() && st.selectedSsid == u.net.ssid);
+        bool showPill = isHovered || isSelected;
+
+        double sigNorm = clampVal(static_cast<double>(u.net.signal) / 100.0, 0.20, 1.0);
+        // Steady starlight without distracting rhythmic pulse
+        double lum = u.net.inUse ? 1.0 : (0.50 + sigNorm * 0.46);
+        if (showPill) lum = std::min(1.0, lum * 1.18);
+
+        double zoomScale = clampVal(st.bhZoom, 0.72, 1.35);
+        double haloR = (u.net.inUse ? 34.0 : (13.0 + sigNorm * 10.5)) * (showPill ? 1.20 : 1.0) * zoomScale;
+
+        // Harvard spectral star color calibrated by luminosity / band
+        double hR = 0.78, hG = 0.87, hB = 0.99;
+        if (u.net.inUse) {
+            hR = 0.99; hG = 0.85; hB = 0.56;
+        } else if (sigNorm < 0.45) {
+            hR = 0.98; hG = 0.78; hB = 0.58; // cooler K/M giant
+        } else if (sigNorm < 0.72) {
+            hR = 0.98; hG = 0.93; hB = 0.79; // solar G/F champagne
+        }
+
+        cairo_save(cr);
+        cairo_translate(cr, nx, ny);
+
+        // 1) Broad Airy scatter halo (prolate Roche tidal photosphere orientation for connected collapsing star)
+        cairo_save(cr);
+        if (u.net.inUse) {
+            double toBh = std::atan2(bhCy - ny, bhCx - nx);
+            cairo_rotate(cr, toBh);
+            cairo_scale(cr, 1.26, 0.86);
+        }
+        cairo_pattern_t* outer = cairo_pattern_create_radial(0, 0, 0.0, 0, 0, haloR);
+        cairo_pattern_add_color_stop_rgba(outer, 0.0, 1.0, 0.99, 0.95, 0.90 * lum);
+        cairo_pattern_add_color_stop_rgba(outer, 0.14, hR, hG, hB, 0.54 * lum);
+        cairo_pattern_add_color_stop_rgba(outer, 0.38, hR, hG * 0.92, hB, 0.15 * lum);
+        cairo_pattern_add_color_stop_rgba(outer, 0.70, u.net.inUse ? 0.52 : 0.28, u.net.inUse ? 0.44 : 0.36, u.net.inUse ? 0.32 : 0.68, 0.035 * lum);
+        cairo_pattern_add_color_stop_rgba(outer, 1.0, pri.r, pri.g, pri.b, 0.0);
+        cairo_new_path(cr);
+        cairo_arc(cr, 0, 0, haloR, 0, M_PI * 2.0);
+        cairo_set_source(cr, outer);
+        cairo_fill(cr);
+        cairo_pattern_destroy(outer);
+        cairo_restore(cr);
+
+        // 2) Whisper-thin optical telescope diffraction spikes scaled softly with brightness (zero tacky flares)
+        double spikeSpan = (u.net.inUse ? 15.0 : (7.0 + sigNorm * 5.0)) * zoomScale;
+        double spikeA = (u.net.inUse ? 0.34 : (0.14 + sigNorm * 0.12)) * lum;
+        for (int s = 0; s < 2; s++) {
+            double ang = (s == 0) ? 0.38 : (0.38 + M_PI * 0.5);
+            double dx = std::cos(ang) * spikeSpan;
+            double dy = std::sin(ang) * spikeSpan;
+            cairo_pattern_t* sp = cairo_pattern_create_linear(-dx, -dy, dx, dy);
+            cairo_pattern_add_color_stop_rgba(sp, 0.0, hR, hG, hB, 0.0);
+            cairo_pattern_add_color_stop_rgba(sp, 0.5, 1.0, 0.98, 0.94, spikeA);
+            cairo_pattern_add_color_stop_rgba(sp, 1.0, hR, hG, hB, 0.0);
+            cairo_new_path(cr);
+            cairo_move_to(cr, -dx, -dy);
+            cairo_line_to(cr, dx, dy);
+            cairo_set_line_width(cr, u.net.inUse ? 0.75 : 0.55);
+            cairo_set_source(cr, sp);
+            cairo_stroke(cr);
+            cairo_pattern_destroy(sp);
+        }
+
+        // 3) Subtle optical focus ring only when hovered/selected
+        if (showPill) {
+            double airyR = (u.net.inUse ? 9.5 : 8.0) * zoomScale;
+            cairo_new_path(cr);
+            cairo_arc(cr, 0, 0, airyR, 0, M_PI * 2.0);
+            cairo_set_line_width(cr, 0.7);
+            cairo_set_source_rgba(cr, hR, hG, hB, 0.24);
+            cairo_stroke(cr);
+        }
+
+        // 4) Crisp incandescent pinpoint star core
+        double coreR = (u.net.inUse ? 4.2 : (1.5 + sigNorm * 1.4)) * (showPill ? 1.15 : 1.0);
+        cairo_pattern_t* core = cairo_pattern_create_radial(0, 0, 0.0, 0, 0, coreR * 1.45);
+        cairo_pattern_add_color_stop_rgba(core, 0.0, 1.0, 1.0, 0.99, 1.0);
+        cairo_pattern_add_color_stop_rgba(core, 0.55, hR, hG, hB, 0.92 * lum);
+        cairo_pattern_add_color_stop_rgba(core, 1.0, fg.r, fg.g, fg.b, 0.0);
+        cairo_new_path(cr);
+        cairo_arc(cr, 0, 0, coreR * 1.45, 0, M_PI * 2.0);
+        cairo_set_source(cr, core);
+        cairo_fill(cr);
+        cairo_pattern_destroy(core);
+
+        // 4) Borderless clean monospace typography (pill appears only on hover / select)
+        std::string titleLine = u.net.ssid;
+        bool boldTitle = u.net.inUse || showPill;
+        double titleSize = u.net.inUse ? 12.2 : 11.4;
+        double subSize = 9.8;
+        double tw = 0, th = 0, sw = 0, sh = 0;
+        measureText(cr, titleLine, titleSize, boldTitle, tw, th);
+        measureText(cr, u.net.subtitle, subSize, false, sw, sh);
+        double pillW = std::max(tw, sw) + (showPill ? 18.0 : 8.0);
+        double pillH = th + sh + 2.0 + (showPill ? 10.0 : 2.0);
+        double labelY = (u.net.inUse ? 17.0 : 13.0) * zoomScale;
+
+        if (showPill) {
+            drawRoundedRect(cr, -pillW * 0.5, labelY, pillW, pillH, 6.0);
+            cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.78);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, u.net.inUse ? 0.34 : 0.24);
+            cairo_set_line_width(cr, 0.8);
+            cairo_stroke(cr);
+        }
+
+        double ty = labelY + (pillH - (th + sh + 2.0)) * 0.5;
+        ColorRGBA titleCol = fg;
+        titleCol.a = u.net.inUse ? 0.96f : (showPill ? 0.95f : static_cast<float>(0.68 + sigNorm * 0.24));
+        drawText(cr, titleLine, 0.0, ty, titleSize, titleCol, boldTitle, true, 1);
+
+        ColorRGBA subCol = fg;
+        subCol.a = u.net.inUse ? 0.72f : (showPill ? 0.72f : static_cast<float>(0.46 + sigNorm * 0.20));
+        drawText(cr, u.net.subtitle, 0.0, ty + th + 2.0, subSize, subCol, false, true, 1);
+        cairo_restore(cr);
+
+        double hitW = std::max(68.0, pillW);
+        double hitH = labelY + pillH + 20.0;
+        u.hitX = nx - hitW * 0.5;
+        u.hitY = ny - 20.0;
+        u.hitW = hitW;
+        u.hitH = hitH;
+    }
+
+    // 3) Inline Glass Password / Connected Card (anchored to bottom-center of screen)
+    promptRect_ = {};
+    closeRect_ = {};
+    inputRect_ = {};
+    eyeRect_ = {};
+    actionRect_ = {};
+
+    if (!st.promptMode.empty() && !st.selectedSsid.empty()) {
+        double pw = 324.0;
+        double ph = 84.0;
+        double px = cx - pw * 0.5;
+        double py = std::round(cy + 168.0);
+        promptRect_ = {px, py, pw, ph};
+
+        drawRoundedRect(cr, px, py, pw, ph, 11.0);
+        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.92);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, pri.r, pri.g, pri.b, 0.42);
+        cairo_set_line_width(cr, 0.9);
+        cairo_stroke(cr);
+
+        std::string icon = (st.promptMode == "connected") ? "󰤨" : "󰌾";
+        drawText(cr, icon, px + 14.0, py + 12.0, 13.0, fg, false, false, 0);
+        std::string ssidDraw = st.selectedNet.ssid;
+        if (ssidDraw.size() > 26) ssidDraw = ssidDraw.substr(0, 23) + "...";
+        drawText(cr, ssidDraw, px + 36.0, py + 12.0, 12.0, fg, true, false, 0);
+
+        closeRect_ = {px + pw - 28.0, py + 8.0, 22.0, 22.0};
+        ColorRGBA dimFg = fg; dimFg.a = 0.65f;
+        drawText(cr, "✕", px + pw - 14.0, py + 13.0, 11.0, dimFg, false, false, 2);
+
+        if (st.promptMode == "password") {
+            double ix = px + 12.0, iy = py + 41.0, iw = 220.0, ih = 30.0;
+            inputRect_ = {ix, iy, iw, ih};
+            drawRoundedRect(cr, ix, iy, iw, ih, 7.0);
+            cairo_set_source_rgba(cr, col8.r, col8.g, col8.b, 0.46);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.52);
+            cairo_set_line_width(cr, 0.9);
+            cairo_stroke(cr);
+
+            cairo_save(cr);
+            cairo_rectangle(cr, ix + 8.0, iy + 2.0, iw - 34.0, ih - 4.0);
+            cairo_clip(cr);
+            if (st.passwordText.empty()) {
+                ColorRGBA phCol = fg; phCol.a = 0.40f;
+                drawText(cr, "Password WiFi...", ix + 9.0, iy + 9.0, 10.0, phCol, false, false, 0);
+                if (st.caretVisible) {
+                    cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.85);
+                    cairo_rectangle(cr, ix + 9.0, iy + 8.0, 1.2, 14.0);
+                    cairo_fill(cr);
+                }
+            } else {
+                std::string shown = st.showPassword ? st.passwordText : makeMasked(utf8CharCount(st.passwordText));
+                double tw = 0, th = 0;
+                measureText(cr, shown, 11.0, false, tw, th);
+                double scroll = std::max(0.0, tw - (iw - 40.0));
+                drawText(cr, shown, ix + 9.0 - scroll, iy + 8.0, 11.0, fg, false, false, 0);
+                if (st.caretVisible) {
+                    cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.85);
+                    cairo_rectangle(cr, ix + 10.0 + tw - scroll, iy + 8.0, 1.2, 14.0);
+                    cairo_fill(cr);
+                }
+            }
+            cairo_restore(cr);
+
+            eyeRect_ = {ix + iw - 28.0, iy, 28.0, ih};
+            ColorRGBA eyeCol = fg; eyeCol.a = 0.72f;
+            drawText(cr, st.showPassword ? "󰈈" : "󰈉", ix + iw - 14.0, iy + 8.0, 12.0, eyeCol, false, false, 1);
+
+            double ax = ix + iw + 6.0, ay = iy, aw = 74.0, ah = 30.0;
+            actionRect_ = {ax, ay, aw, ah};
+            drawRoundedRect(cr, ax, ay, aw, ah, 7.0);
+            ColorRGBA btnBg = st.hoverAction ? fg : pri;
+            cairo_set_source_rgba(cr, btnBg.r, btnBg.g, btnBg.b, 1.0);
+            cairo_fill(cr);
+            drawText(cr, st.busy ? "..." : "Connect", ax + aw * 0.5, ay + 9.0, 10.0, bg, true, false, 1);
+        } else {
+            ColorRGBA infoCol = fg; infoCol.a = 0.72f;
+            std::string info = "Sinyal " + std::to_string(st.selectedNet.signal) + "% · " + st.selectedNet.security;
+            drawText(cr, info, px + 14.0, py + 49.0, 10.0, infoCol, false, false, 0);
+
+            double aw = 88.0, ah = 28.0;
+            double ax = px + pw - aw - 12.0, ay = py + 42.0;
+            actionRect_ = {ax, ay, aw, ah};
+            drawRoundedRect(cr, ax, ay, aw, ah, 7.0);
+            if (st.hoverAction) cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.22);
+            else cairo_set_source_rgba(cr, col8.r, col8.g, col8.b, 0.65);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, pri.r, pri.g, pri.b, 0.52);
+            cairo_set_line_width(cr, 0.9);
+            cairo_stroke(cr);
+            drawText(cr, st.busy ? "..." : "Disconnect", ax + aw * 0.5, ay + 8.0, 10.0, fg, true, false, 1);
+        }
+    }
+
+    // 4) Status toast anchored to bottom
+    if (!st.statusMsg.empty()) {
+        double tw = 0, th = 0;
+        measureText(cr, st.statusMsg, 10.0, false, tw, th);
+        double boxW = std::min(480.0, tw + 24.0);
+        double boxH = th + 12.0;
+        double bx = cx - boxW * 0.5;
+        double by = st.logicalH - 28.0 - boxH;
+        drawRoundedRect(cr, bx, by, boxW, boxH, 8.0);
+        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.90);
+        cairo_fill_preserve(cr);
+        if (st.statusError) cairo_set_source_rgba(cr, 0.898, 0.451, 0.451, 1.0);
+        else cairo_set_source_rgba(cr, pri.r, pri.g, pri.b, 0.45);
+        cairo_set_line_width(cr, 1.0);
+        cairo_stroke(cr);
+
+        ColorRGBA txtCol = st.statusError ? ColorRGBA{1.0f, 0.62f, 0.62f, 1.0f} : fg;
+        cairo_save(cr);
+        cairo_rectangle(cr, bx + 8.0, by, boxW - 16.0, boxH);
+        cairo_clip(cr);
+        drawText(cr, st.statusMsg, cx, by + (boxH - th) * 0.5, 10.0, txtCol, false, false, 1);
+        cairo_restore(cr);
+    }
+
+    cairo_destroy(cr);
+    cairo_surface_flush(surface_);
+}
+
+HitResult UiCairo::hitTest(double lx, double ly, const UiState& st) const {
+    if (!st.promptMode.empty() && promptRect_.contains(lx, ly)) {
+        if (closeRect_.contains(lx, ly)) return {HitKind::PromptClose, -1};
+        if (st.promptMode == "password" && eyeRect_.contains(lx, ly)) return {HitKind::PromptEye, -1};
+        if (st.promptMode == "password" && inputRect_.contains(lx, ly)) return {HitKind::PromptInput, -1};
+        if (actionRect_.contains(lx, ly)) return {HitKind::PromptAction, -1};
+        return {HitKind::PromptBg, -1};
+    }
+
+    for (int i = static_cast<int>(nodes_.size()) - 1; i >= 0; i--) {
+        const auto& u = nodes_[i];
+        if (lx >= u.hitX && lx <= u.hitX + u.hitW && ly >= u.hitY && ly <= u.hitY + u.hitH) {
+            return {HitKind::Node, i};
+        }
+    }
+
+    if (coreRect_.contains(lx, ly)) {
+        return {HitKind::CoreRescan, -1};
+    }
+    return {HitKind::None, -1};
+}
+
+} // namespace bh
