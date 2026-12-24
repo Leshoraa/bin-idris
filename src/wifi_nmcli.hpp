@@ -32,6 +32,7 @@ public:
     bool startScan(bool rescan);
     bool connect(const WifiNet& net, const std::string& password);
     bool disconnect(const std::string& ssid);
+    bool forget(const std::string& ssid);
     bool toggleRadio();
 
     void fillPollFds(std::vector<int>& fds) const;
@@ -39,15 +40,16 @@ public:
     bool tick(double now);
 
     // Clear error state when user closes prompt
-    void clearError() { statusError = false; }
-    void clearStatus() { statusMsg.clear(); statusError = false; }
+    void clearError() { statusError = false; lastFailedConnectSsid_.clear(); }
+    void clearStatus() { statusMsg.clear(); statusError = false; lastFailedConnectSsid_.clear(); }
 
     bool isConnecting() const { return busy && actKind_ == ActionKind::Connect; }
     bool isDisconnecting() const { return busy && actKind_ == ActionKind::Disconnect; }
     const std::string& activeTarget() const { return actTarget_; }
+    bool consumeConnectFailure(std::string& ssidOut);
 
 private:
-    enum class ActionKind { None, Connect, Disconnect, Radio };
+    enum class ActionKind { None, Connect, Disconnect, Forget, Radio };
 
     pid_t scanPid_ = -1;
     int scanFd_ = -1;
@@ -58,13 +60,14 @@ private:
     std::string actErrBuf_;
     ActionKind actKind_ = ActionKind::None;
     std::string actTarget_;
+    std::string lastFailedConnectSsid_;
 
     double pendingRefreshAt_ = 0.0;
     double statusClearAt_ = 0.0;
     double nextAutoScanAt_ = 0.0;
 
     void parseScanOutput(const std::string& raw);
-    void drainFd(int fd, std::string& out);
+    void drainFd(int& fd, std::string& out);
     void cleanupScan();
     void cleanupAction();
 };

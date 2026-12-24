@@ -46,13 +46,19 @@ std::string HyprIpc::querySocket(const std::string& sockPath, const std::string&
         close(fd);
         return "";
     }
-    ssize_t wr = write(fd, cmd.data(), cmd.size());
-    (void)wr;
+    size_t sent = 0;
+    while (sent < cmd.size()) {
+        ssize_t wr = write(fd, cmd.data() + sent, cmd.size() - sent);
+        if (wr > 0) sent += static_cast<size_t>(wr);
+        else if (wr < 0 && errno == EINTR) continue;
+        else break;
+    }
     std::string out;
     char buf[8192];
     while (true) {
         ssize_t n = read(fd, buf, sizeof(buf));
         if (n > 0) out.append(buf, static_cast<size_t>(n));
+        else if (n < 0 && errno == EINTR) continue;
         else break;
     }
     close(fd);
@@ -124,15 +130,16 @@ bool HyprIpc::connectBridge() {
     addr.sun_family = AF_UNIX;
     std::string p(BH_SOCK_PATH);
     std::copy(p.begin(), p.end(), addr.sun_path);
-    if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
-        if (errno != EINPROGRESS) {
-            close(fd);
-            return false;
-        }
+    int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr));
+    if (rc != 0 && errno != EINPROGRESS) {
+        close(fd);
+        return false;
     }
     bridgeFd_ = fd;
     bridgeBuf_.clear();
-    sendRequestState();
+    if (rc == 0) {
+        sendRequestState();
+    }
     return true;
 }
 
@@ -170,6 +177,7 @@ bool HyprIpc::readBridge() {
             bridgeFd_ = -1;
             break;
         } else {
+            if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             close(bridgeFd_);
             bridgeFd_ = -1;
@@ -177,15 +185,18 @@ bool HyprIpc::readBridge() {
         }
     }
 
+    size_t start = 0;
     size_t nl;
-    while ((nl = bridgeBuf_.find('\n')) != std::string::npos) {
-        std::string line = bridgeBuf_.substr(0, nl);
-        bridgeBuf_.erase(0, nl + 1);
-        line = trim(line);
+    while ((nl = bridgeBuf_.find('\n', start)) != std::string::npos) {
+        std::string line = trim(std::string_view(bridgeBuf_).substr(start, nl - start));
+        start = nl + 1;
         if (!line.empty()) {
             processBridgeLine(line);
             changed = true;
         }
+    }
+    if (start > 0) {
+        bridgeBuf_.erase(0, start);
     }
     return changed;
 }

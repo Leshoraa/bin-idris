@@ -92,19 +92,33 @@ void WifiManager::cleanupAction() {
     actTarget_.clear();
 }
 
-void WifiManager::drainFd(int fd, std::string& out) {
+void WifiManager::drainFd(int& fd, std::string& out) {
     if (fd < 0) return;
     char buf[4096];
     while (true) {
         ssize_t n = read(fd, buf, sizeof(buf));
         if (n > 0) {
             out.append(buf, static_cast<size_t>(n));
-        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        } else if (n == 0) {
+            // Close immediately at EOF so poll() never spins on POLLHUP before waitpid reaps
+            close(fd);
+            fd = -1;
             break;
         } else {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            close(fd);
+            fd = -1;
             break;
         }
     }
+}
+
+bool WifiManager::consumeConnectFailure(std::string& ssidOut) {
+    if (lastFailedConnectSsid_.empty()) return false;
+    ssidOut = std::move(lastFailedConnectSsid_);
+    lastFailedConnectSsid_.clear();
+    return true;
 }
 
 void WifiManager::fillPollFds(std::vector<int>& fds) const {
@@ -163,6 +177,7 @@ bool WifiManager::connect(const WifiNet& net, const std::string& password) {
     if (busy || net.ssid.empty()) return false;
     busy = true;
     statusError = false;
+    lastFailedConnectSsid_.clear();
     statusMsg = "Menghubungkan ke " + net.ssid + "...";
     actKind_ = ActionKind::Connect;
     actTarget_ = net.ssid;
@@ -205,6 +220,7 @@ bool WifiManager::disconnect(const std::string& ssid) {
     if (busy || ssid.empty()) return false;
     busy = true;
     statusError = false;
+    lastFailedConnectSsid_.clear();
     statusMsg = "Memutuskan " + ssid + "...";
     actKind_ = ActionKind::Disconnect;
     actTarget_ = ssid;
@@ -221,6 +237,36 @@ bool WifiManager::disconnect(const std::string& ssid) {
         close(pfd[0]);
         close(pfd[1]);
         execlp("nmcli", "nmcli", "connection", "down", ssid.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    close(pfd[1]);
+    setNonBlock(pfd[0]);
+    actPid_ = pid;
+    actFd_ = pfd[0];
+    return true;
+}
+
+bool WifiManager::forget(const std::string& ssid) {
+    if (busy || ssid.empty()) return false;
+    busy = true;
+    statusError = false;
+    lastFailedConnectSsid_.clear();
+    statusMsg = "Melupakan profil " + ssid + "...";
+    actKind_ = ActionKind::Forget;
+    actTarget_ = ssid;
+    actErrBuf_.clear();
+
+    int pfd[2];
+    if (pipe(pfd) != 0) { busy = false; return false; }
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); busy = false; return false; }
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); close(devnull); }
+        dup2(pfd[1], STDERR_FILENO);
+        close(pfd[0]);
+        close(pfd[1]);
+        execlp("nmcli", "nmcli", "connection", "delete", "id", ssid.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
     close(pfd[1]);
@@ -359,7 +405,7 @@ bool WifiManager::tick(double now) {
         pid_t r = waitpid(scanPid_, &st, WNOHANG);
         if (r == scanPid_) {
             drainFd(scanFd_, scanBuf_);
-            close(scanFd_); scanFd_ = -1;
+            if (scanFd_ >= 0) { close(scanFd_); scanFd_ = -1; }
             scanPid_ = -1;
             scanning = false;
             if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && !scanBuf_.empty()) {
@@ -378,7 +424,7 @@ bool WifiManager::tick(double now) {
         pid_t r = waitpid(actPid_, &st, WNOHANG);
         if (r == actPid_) {
             drainFd(actFd_, actErrBuf_);
-            close(actFd_); actFd_ = -1;
+            if (actFd_ >= 0) { close(actFd_); actFd_ = -1; }
             actPid_ = -1;
             busy = false;
             bool ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
@@ -388,10 +434,13 @@ bool WifiManager::tick(double now) {
 
             if (ok) {
                 statusError = false;
+                lastFailedConnectSsid_.clear();
                 if (actKind_ == ActionKind::Connect) {
                     statusMsg = "Terhubung ke " + actTarget_;
                 } else if (actKind_ == ActionKind::Disconnect) {
                     statusMsg = "Terputus dari " + actTarget_;
+                } else if (actKind_ == ActionKind::Forget) {
+                    statusMsg = "Profil " + actTarget_ + " dihapus";
                 } else if (actKind_ == ActionKind::Radio) {
                     statusMsg = (actTarget_ == "on") ? "WiFi aktif" : "WiFi dimatikan";
                 }
@@ -400,6 +449,7 @@ bool WifiManager::tick(double now) {
             } else {
                 statusError = true;
                 if (actKind_ == ActionKind::Connect) {
+                    lastFailedConnectSsid_ = actTarget_;
                     statusMsg = !errLine.empty() ? errLine : "Gagal terhubung (cek password)";
                 } else {
                     statusMsg = !errLine.empty() ? errLine : "Aksi gagal";

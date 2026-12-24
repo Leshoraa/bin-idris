@@ -53,13 +53,54 @@ size_t utf8CharCount(const std::string& s) {
     return n;
 }
 
+std::string truncateUtf8(const std::string& s, size_t maxChars) {
+    size_t chars = 0;
+    size_t i = 0;
+    while (i < s.size()) {
+        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) {
+            if (chars == maxChars) break;
+            chars++;
+        }
+        i++;
+    }
+    if (i >= s.size()) return s;
+    // Backtrack 3 codepoints for "..." if space allows
+    size_t keep = (maxChars > 3) ? (maxChars - 3) : maxChars;
+    size_t j = 0, c = 0;
+    while (j < s.size()) {
+        if ((static_cast<unsigned char>(s[j]) & 0xC0) != 0x80) {
+            if (c == keep) break;
+            c++;
+        }
+        j++;
+    }
+    return s.substr(0, j) + "...";
+}
+
 } // namespace
 
 UiCairo::~UiCairo() {
+    for (auto& kv : fontCache_) {
+        if (kv.second) pango_font_description_free(kv.second);
+    }
+    fontCache_.clear();
     if (surface_) {
         cairo_surface_destroy(surface_);
         surface_ = nullptr;
     }
+}
+
+const PangoFontDescription* UiCairo::getFontDesc(double size, bool bold) {
+    uint64_t szKey = static_cast<uint64_t>(std::llround(size * 100.0));
+    uint64_t key = (szKey << 1) | (bold ? 1ull : 0ull);
+    auto it = fontCache_.find(key);
+    if (it != fontCache_.end()) return it->second;
+    PangoFontDescription* fd = pango_font_description_new();
+    pango_font_description_set_family(fd, "JetBrainsMono Nerd Font");
+    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
+    fontCache_.emplace(key, fd);
+    return fd;
 }
 
 void UiCairo::ensureSurface(int w, int h) {
@@ -261,47 +302,34 @@ void UiCairo::drawRoundedRect(cairo_t* cr, double x, double y, double w, double 
     cairo_close_path(cr);
 }
 
-void UiCairo::measureText(cairo_t* cr, const std::string& text, double size, bool bold, double& outW, double& outH) {
-    PangoLayout* layout = pango_cairo_create_layout(cr);
-    PangoFontDescription* fd = pango_font_description_new();
-    pango_font_description_set_family(fd, "JetBrainsMono Nerd Font");
-    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
-    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
-    pango_layout_set_font_description(layout, fd);
-    pango_layout_set_text(layout, text.c_str(), -1);
+void UiCairo::prepareLayout(PangoLayout* layout, const std::string& text, double size, bool bold, double& outW, double& outH) {
+    pango_layout_set_font_description(layout, getFontDesc(size, bold));
+    pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
     PangoRectangle ink {}, log {};
     pango_layout_get_pixel_extents(layout, &ink, &log);
     outW = static_cast<double>(log.width);
     outH = static_cast<double>(log.height);
-    pango_font_description_free(fd);
-    g_object_unref(layout);
 }
 
-void UiCairo::drawText(cairo_t* cr, const std::string& text, double x, double y, double size,
-                       const ColorRGBA& col, bool bold, bool outline, int align) {
-    if (text.empty()) return;
-    PangoLayout* layout = pango_cairo_create_layout(cr);
-    PangoFontDescription* fd = pango_font_description_new();
-    pango_font_description_set_family(fd, "JetBrainsMono Nerd Font");
-    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
-    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
-    pango_layout_set_font_description(layout, fd);
-    pango_layout_set_text(layout, text.c_str(), -1);
+void UiCairo::measureText(PangoLayout* layout, const std::string& text, double size, bool bold, double& outW, double& outH) {
+    prepareLayout(layout, text, size, bold, outW, outH);
+}
 
-    PangoRectangle ink {}, log {};
-    pango_layout_get_pixel_extents(layout, &ink, &log);
+void UiCairo::drawPreparedLayout(cairo_t* cr, PangoLayout* layout, double x, double y, double textW,
+                                 const ColorRGBA& col, bool outline, int align) {
     double tx = x;
-    if (align == 1) tx = x - log.width * 0.5;
-    else if (align == 2) tx = x - log.width;
+    if (align == 1) tx = x - textW * 0.5;
+    else if (align == 2) tx = x - textW;
 
     cairo_save(cr);
     if (outline) {
-        // Soft multi-radius dark shadow halo for razor-sharp borderless legibility
-        const double offs[][3] = {
-            {-1.5, 0.0, 0.32}, {1.5, 0.0, 0.32}, {0.0, -1.5, 0.32}, {0.0, 1.5, 0.32},
-            {-0.8, 0.8, 0.45}, {0.8, 0.8, 0.45}, {0.0, 1.0, 0.52}
+        // Soft 5-tap dark shadow halo for razor-sharp borderless legibility
+        static constexpr double kOffs[5][3] = {
+            {-1.3, -1.3, 0.34}, {1.3, -1.3, 0.34},
+            {-1.3,  1.3, 0.38}, {1.3,  1.3, 0.38},
+            { 0.0,  1.1, 0.52}
         };
-        for (const auto& d : offs) {
+        for (const auto& d : kOffs) {
             cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, d[2] * col.a);
             cairo_move_to(cr, tx + d[0], y + d[1]);
             pango_cairo_show_layout(cr, layout);
@@ -311,14 +339,20 @@ void UiCairo::drawText(cairo_t* cr, const std::string& text, double x, double y,
     cairo_move_to(cr, tx, y);
     pango_cairo_show_layout(cr, layout);
     cairo_restore(cr);
+}
 
-    pango_font_description_free(fd);
-    g_object_unref(layout);
+void UiCairo::drawText(cairo_t* cr, PangoLayout* layout, const std::string& text, double x, double y, double size,
+                       const ColorRGBA& col, bool bold, bool outline, int align) {
+    if (text.empty()) return;
+    double tw = 0.0, th = 0.0;
+    prepareLayout(layout, text, size, bold, tw, th);
+    drawPreparedLayout(cr, layout, x, y, tw, col, outline, align);
 }
 
 void UiCairo::render(const UiState& st, const WallustPalette& pal) {
     ensureSurface(st.physW, st.physH);
     cairo_t* cr = cairo_create(surface_);
+    PangoLayout* layout = pango_cairo_create_layout(cr);
     cairo_save(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
@@ -456,8 +490,8 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         double titleSize = u.net.inUse ? 12.2 : 11.4;
         double subSize = 9.8;
         double tw = 0, th = 0, sw = 0, sh = 0;
-        measureText(cr, titleLine, titleSize, boldTitle, tw, th);
-        measureText(cr, u.net.subtitle, subSize, false, sw, sh);
+        prepareLayout(layout, u.net.subtitle, subSize, false, sw, sh);
+        prepareLayout(layout, titleLine, titleSize, boldTitle, tw, th);
         double pillW = std::max(tw, sw) + (showPill ? 18.0 : 8.0);
         double pillH = th + sh + 2.0 + (showPill ? 10.0 : 2.0);
         double labelY = (u.net.inUse ? 17.0 : 13.0) * zoomScale;
@@ -474,11 +508,11 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         double ty = labelY + (pillH - (th + sh + 2.0)) * 0.5;
         ColorRGBA titleCol = fg;
         titleCol.a = u.net.inUse ? 0.96f : (showPill ? 0.95f : static_cast<float>(0.68 + sigNorm * 0.24));
-        drawText(cr, titleLine, 0.0, ty, titleSize, titleCol, boldTitle, true, 1);
+        drawPreparedLayout(cr, layout, 0.0, ty, tw, titleCol, true, 1);
 
         ColorRGBA subCol = fg;
         subCol.a = u.net.inUse ? 0.72f : (showPill ? 0.72f : static_cast<float>(0.46 + sigNorm * 0.20));
-        drawText(cr, u.net.subtitle, 0.0, ty + th + 2.0, subSize, subCol, false, true, 1);
+        drawText(cr, layout, u.net.subtitle, 0.0, ty + th + 2.0, subSize, subCol, false, true, 1);
         cairo_restore(cr);
 
         double hitW = std::max(68.0, pillW);
@@ -491,12 +525,13 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
 
     promptRect_ = {};
     closeRect_ = {};
+    forgetRect_ = {};
     inputRect_ = {};
     eyeRect_ = {};
     actionRect_ = {};
 
     if (!st.promptMode.empty() && !st.selectedSsid.empty()) {
-        double pw = 324.0;
+        double pw = 336.0;
         double ph = 84.0;
         double px = cx - pw * 0.5;
         double py = std::round(cy + 168.0);
@@ -510,17 +545,32 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_stroke(cr);
 
         std::string icon = (st.promptMode == "connected") ? "󰤨" : "󰌾";
-        drawText(cr, icon, px + 14.0, py + 12.0, 13.0, fg, false, false, 0);
-        std::string ssidDraw = st.selectedNet.ssid;
-        if (ssidDraw.size() > 26) ssidDraw = ssidDraw.substr(0, 23) + "...";
-        drawText(cr, ssidDraw, px + 36.0, py + 12.0, 12.0, fg, true, false, 0);
+        drawText(cr, layout, icon, px + 14.0, py + 12.0, 13.0, fg, false, false, 0);
+        std::string ssidDraw = truncateUtf8(st.selectedNet.ssid, st.selectedNet.saved ? 20 : 25);
+        drawText(cr, layout, ssidDraw, px + 36.0, py + 12.0, 12.0, fg, true, false, 0);
+
+        if (st.selectedNet.saved) {
+            double fw = 54.0, fh = 19.0;
+            double fx = px + pw - 86.0, fy = py + 9.5;
+            forgetRect_ = {fx, fy, fw, fh};
+            drawRoundedRect(cr, fx, fy, fw, fh, 5.5);
+            if (st.hoverForget) cairo_set_source_rgba(cr, 0.898, 0.451, 0.451, 0.28);
+            else cairo_set_source_rgba(cr, col8.r, col8.g, col8.b, 0.45);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, st.hoverForget ? 0.96 : pri.r, st.hoverForget ? 0.56 : pri.g, st.hoverForget ? 0.56 : pri.b, 0.46);
+            cairo_set_line_width(cr, 0.7);
+            cairo_stroke(cr);
+            ColorRGBA fCol = st.hoverForget ? ColorRGBA{1.0f, 0.72f, 0.72f, 1.0f} : fg;
+            if (!st.hoverForget) fCol.a = 0.78f;
+            drawText(cr, layout, "Forget", fx + fw * 0.5, fy + 4.0, 9.2, fCol, false, false, 1);
+        }
 
         closeRect_ = {px + pw - 28.0, py + 8.0, 22.0, 22.0};
         ColorRGBA dimFg = fg; dimFg.a = 0.65f;
-        drawText(cr, "✕", px + pw - 14.0, py + 13.0, 11.0, dimFg, false, false, 2);
+        drawText(cr, layout, "✕", px + pw - 14.0, py + 13.0, 11.0, dimFg, false, false, 2);
 
         if (st.promptMode == "password") {
-            double ix = px + 12.0, iy = py + 41.0, iw = 220.0, ih = 30.0;
+            double ix = px + 12.0, iy = py + 41.0, iw = 232.0, ih = 30.0;
             inputRect_ = {ix, iy, iw, ih};
             drawRoundedRect(cr, ix, iy, iw, ih, 7.0);
             cairo_set_source_rgba(cr, col8.r, col8.g, col8.b, 0.46);
@@ -534,7 +584,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             cairo_clip(cr);
             if (st.passwordText.empty()) {
                 ColorRGBA phCol = fg; phCol.a = 0.40f;
-                drawText(cr, "Password WiFi...", ix + 9.0, iy + 9.0, 10.0, phCol, false, false, 0);
+                drawText(cr, layout, "Password WiFi...", ix + 9.0, iy + 9.0, 10.0, phCol, false, false, 0);
                 if (st.caretVisible) {
                     cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.85);
                     cairo_rectangle(cr, ix + 9.0, iy + 8.0, 1.2, 14.0);
@@ -543,9 +593,9 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             } else {
                 std::string shown = st.showPassword ? st.passwordText : makeMasked(utf8CharCount(st.passwordText));
                 double tw = 0, th = 0;
-                measureText(cr, shown, 11.0, false, tw, th);
+                prepareLayout(layout, shown, 11.0, false, tw, th);
                 double scroll = std::max(0.0, tw - (iw - 40.0));
-                drawText(cr, shown, ix + 9.0 - scroll, iy + 8.0, 11.0, fg, false, false, 0);
+                drawPreparedLayout(cr, layout, ix + 9.0 - scroll, iy + 8.0, tw, fg, false, 0);
                 if (st.caretVisible) {
                     cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.85);
                     cairo_rectangle(cr, ix + 10.0 + tw - scroll, iy + 8.0, 1.2, 14.0);
@@ -556,7 +606,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
 
             eyeRect_ = {ix + iw - 28.0, iy, 28.0, ih};
             ColorRGBA eyeCol = fg; eyeCol.a = 0.72f;
-            drawText(cr, st.showPassword ? "󰈈" : "󰈉", ix + iw - 14.0, iy + 8.0, 12.0, eyeCol, false, false, 1);
+            drawText(cr, layout, st.showPassword ? "󰈈" : "󰈉", ix + iw - 14.0, iy + 8.0, 12.0, eyeCol, false, false, 1);
 
             double ax = ix + iw + 6.0, ay = iy, aw = 74.0, ah = 30.0;
             actionRect_ = {ax, ay, aw, ah};
@@ -564,11 +614,11 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             ColorRGBA btnBg = st.hoverAction ? fg : pri;
             cairo_set_source_rgba(cr, btnBg.r, btnBg.g, btnBg.b, 1.0);
             cairo_fill(cr);
-            drawText(cr, st.busy ? "..." : "Connect", ax + aw * 0.5, ay + 9.0, 10.0, bg, true, false, 1);
+            drawText(cr, layout, st.busy ? "..." : "Connect", ax + aw * 0.5, ay + 9.0, 10.0, bg, true, false, 1);
         } else {
             ColorRGBA infoCol = fg; infoCol.a = 0.72f;
             std::string info = "Sinyal " + std::to_string(st.selectedNet.signal) + "% · " + st.selectedNet.security;
-            drawText(cr, info, px + 14.0, py + 49.0, 10.0, infoCol, false, false, 0);
+            drawText(cr, layout, info, px + 14.0, py + 49.0, 10.0, infoCol, false, false, 0);
 
             double aw = 88.0, ah = 28.0;
             double ax = px + pw - aw - 12.0, ay = py + 42.0;
@@ -580,13 +630,13 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             cairo_set_source_rgba(cr, pri.r, pri.g, pri.b, 0.52);
             cairo_set_line_width(cr, 0.9);
             cairo_stroke(cr);
-            drawText(cr, st.busy ? "..." : "Disconnect", ax + aw * 0.5, ay + 8.0, 10.0, fg, true, false, 1);
+            drawText(cr, layout, st.busy ? "..." : "Disconnect", ax + aw * 0.5, ay + 8.0, 10.0, fg, true, false, 1);
         }
     }
 
     if (!st.statusMsg.empty()) {
         double tw = 0, th = 0;
-        measureText(cr, st.statusMsg, 10.0, false, tw, th);
+        prepareLayout(layout, st.statusMsg, 10.0, false, tw, th);
         double boxW = std::min(480.0, tw + 24.0);
         double boxH = th + 12.0;
         double bx = cx - boxW * 0.5;
@@ -603,10 +653,11 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_save(cr);
         cairo_rectangle(cr, bx + 8.0, by, boxW - 16.0, boxH);
         cairo_clip(cr);
-        drawText(cr, st.statusMsg, cx, by + (boxH - th) * 0.5, 10.0, txtCol, false, false, 1);
+        drawPreparedLayout(cr, layout, cx, by + (boxH - th) * 0.5, tw, txtCol, false, 1);
         cairo_restore(cr);
     }
 
+    g_object_unref(layout);
     cairo_destroy(cr);
     cairo_surface_flush(surface_);
 }
@@ -614,6 +665,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
 HitResult UiCairo::hitTest(double lx, double ly, const UiState& st) const {
     if (!st.promptMode.empty() && promptRect_.contains(lx, ly)) {
         if (closeRect_.contains(lx, ly)) return {HitKind::PromptClose, -1};
+        if (st.selectedNet.saved && forgetRect_.contains(lx, ly)) return {HitKind::PromptForget, -1};
         if (st.promptMode == "password" && eyeRect_.contains(lx, ly)) return {HitKind::PromptEye, -1};
         if (st.promptMode == "password" && inputRect_.contains(lx, ly)) return {HitKind::PromptInput, -1};
         if (actionRect_.contains(lx, ly)) return {HitKind::PromptAction, -1};

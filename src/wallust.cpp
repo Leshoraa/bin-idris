@@ -9,7 +9,7 @@
 namespace bh {
 
 WallustPalette::WallustPalette() {
-    dirPath_ = homeDir() + "/.config/waybar/wallust";
+    dirPath_ = configDir() + "/waybar/wallust";
     fileName_ = "colors-waybar.css";
     fullPath_ = dirPath_ + "/" + fileName_;
 

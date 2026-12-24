@@ -77,6 +77,12 @@ inline std::string homeDir() {
     return (h && h[0]) ? std::string(h) : "/tmp";
 }
 
+inline std::string configDir() {
+    const char* xdg = std::getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0]) return std::string(xdg);
+    return homeDir() + "/.config";
+}
+
 namespace mini_json {
 
 inline void skipWs(const std::string& s, size_t& i) {

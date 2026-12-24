@@ -24,6 +24,11 @@ pkg_check_modules(DEPS REQUIRED
 
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
+pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+if(NOT WAYLAND_PROTOCOLS_DIR OR NOT EXISTS "${WAYLAND_PROTOCOLS_DIR}")
+    set(WAYLAND_PROTOCOLS_DIR "/usr/share/wayland-protocols")
+endif()
+
 set(PROTO_OUT_DIR "${CMAKE_BINARY_DIR}/protocols")
 file(MAKE_DIRECTORY "${PROTO_OUT_DIR}")
 
@@ -52,12 +57,12 @@ set(PROTO_HEADERS "")
 set(PROTO_SOURCES "")
 
 gen_wayland_protocol(wlr-layer-shell-unstable-v1 "${CMAKE_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
-gen_wayland_protocol(xdg-shell "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml")
-gen_wayland_protocol(viewporter "/usr/share/wayland-protocols/stable/viewporter/viewporter.xml")
-gen_wayland_protocol(fractional-scale-v1 "/usr/share/wayland-protocols/staging/fractional-scale/fractional-scale-v1.xml")
-gen_wayland_protocol(ext-foreign-toplevel-list-v1 "/usr/share/wayland-protocols/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml")
-gen_wayland_protocol(ext-image-capture-source-v1 "/usr/share/wayland-protocols/staging/ext-image-capture-source/ext-image-capture-source-v1.xml")
-gen_wayland_protocol(ext-image-copy-capture-v1 "/usr/share/wayland-protocols/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml")
+gen_wayland_protocol(xdg-shell "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
+gen_wayland_protocol(viewporter "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml")
+gen_wayland_protocol(fractional-scale-v1 "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml")
+gen_wayland_protocol(ext-foreign-toplevel-list-v1 "${WAYLAND_PROTOCOLS_DIR}/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml")
+gen_wayland_protocol(ext-image-capture-source-v1 "${WAYLAND_PROTOCOLS_DIR}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml")
+gen_wayland_protocol(ext-image-copy-capture-v1 "${WAYLAND_PROTOCOLS_DIR}/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml")
 
 add_executable(bin-idris
     src/main.cpp

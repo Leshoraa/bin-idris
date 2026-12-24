@@ -216,6 +216,7 @@ void App::beginWarpAnim(float target, double duration) {
     animToWarp_ = target;
     animStartTime_ = nowSec();
     animDuration_ = std::max(0.01, duration);
+    animActive_ = true;
 }
 
 void App::nudgeSurf(double dx, double dy) {
@@ -264,6 +265,8 @@ void App::closePrompt() {
     uiState_.promptMode.clear();
     uiState_.selectedSsid.clear();
     uiState_.passwordText.clear();
+    uiState_.hoverAction = false;
+    uiState_.hoverForget = false;
     wifi_.clearError();
     uiDirty_ = true;
 }
@@ -299,9 +302,10 @@ void App::onPointerEnter(double x, double y) {
 }
 
 void App::onPointerLeave() {
-    if (uiState_.hoveredNode != -1 || uiState_.hoverAction) {
+    if (uiState_.hoveredNode != -1 || uiState_.hoverAction || uiState_.hoverForget) {
         uiState_.hoveredNode = -1;
         uiState_.hoverAction = false;
+        uiState_.hoverForget = false;
         uiDirty_ = true;
     }
 }
@@ -373,9 +377,11 @@ void App::onPointerMotion(double x, double y) {
     auto hit = ui_.hitTest(x, y, uiState_);
     int nextHov = (hit.kind == HitKind::Node) ? hit.nodeIndex : -1;
     bool nextAct = (hit.kind == HitKind::PromptAction);
-    if (nextHov != uiState_.hoveredNode || nextAct != uiState_.hoverAction) {
+    bool nextForget = (hit.kind == HitKind::PromptForget);
+    if (nextHov != uiState_.hoveredNode || nextAct != uiState_.hoverAction || nextForget != uiState_.hoverForget) {
         uiState_.hoveredNode = nextHov;
         uiState_.hoverAction = nextAct;
+        uiState_.hoverForget = nextForget;
         uiDirty_ = true;
     }
 }
@@ -407,6 +413,12 @@ void App::onPointerButton(uint32_t button, uint32_t state) {
         switch (hit.kind) {
             case HitKind::PromptClose:
                 closePrompt();
+                break;
+            case HitKind::PromptForget:
+                if (uiState_.selectedNet.saved && !uiState_.selectedNet.ssid.empty()) {
+                    wifi_.forget(uiState_.selectedNet.ssid);
+                    uiDirty_ = true;
+                }
                 break;
             case HitKind::PromptEye:
                 uiState_.showPassword = !uiState_.showPassword;
@@ -684,7 +696,7 @@ bool App::init() {
 
     display_ = wl_display_connect(nullptr);
     if (!display_) {
-        std::fprintf(stderr, "[wifi-blackhole] Failed to connect to Wayland display\n");
+        std::fprintf(stderr, "[bin-idris] Failed to connect to Wayland display\n");
         return false;
     }
     registry_ = wl_display_get_registry(display_);
@@ -693,7 +705,7 @@ bool App::init() {
     wl_display_roundtrip(display_); // receive toplevel events
 
     if (!compositor_ || !layerShell_ || !shm_) {
-        std::fprintf(stderr, "[wifi-blackhole] Missing required Wayland globals (compositor/layer-shell/shm)\n");
+        std::fprintf(stderr, "[bin-idris] Missing required Wayland globals (compositor/layer-shell/shm)\n");
         return false;
     }
 
@@ -789,7 +801,7 @@ bool App::init() {
         return false;
     }
 
-    std::string wpPath = homeDir() + "/.config/hypr/wallpaper_effects/.wallpaper_current";
+    std::string wpPath = configDir() + "/hypr/wallpaper_effects/.wallpaper_current";
 
     // Start clean 1-frame output snapshot before showing overlay
     if (screencopy_.hasOutputCapture() && output_) {
@@ -815,7 +827,7 @@ bool App::init() {
     }
 
     std::fprintf(stderr,
-        "[wifi-blackhole] Ready mode=%s size=%dx%d@%.2f outputCap=%d toplevelCap=%d toplevels=%zu bridge=%d\n",
+        "[bin-idris] Ready mode=%s size=%dx%d@%.2f outputCap=%d toplevelCap=%d toplevels=%zu bridge=%d\n",
         mode_ == Mode::Wifi ? "wifi" : (mode_ == Mode::Surf ? "surf" : "surf-pin"),
         physW_, physH_, scale_,
         outputCaptureStarted_ ? 1 : 0,
@@ -830,6 +842,11 @@ bool App::init() {
 }
 
 int App::run() {
+    std::vector<pollfd> pfds;
+    std::vector<int> wifiFds;
+    pfds.reserve(8);
+    wifiFds.reserve(4);
+
     while (running_) {
         double now = nowSec();
         double dt = clampVal(now - lastTickTime_, 0.0, 0.05);
@@ -845,7 +862,7 @@ int App::run() {
                 uiDirty_ = true;
             } else if (!outputCaptureStarted_ || (now - startTime_) >= 0.25) {
                 if (isWifiMode()) {
-                    renderer_.loadWallpaper(homeDir() + "/.config/hypr/wallpaper_effects/.wallpaper_current");
+                    renderer_.loadWallpaper(configDir() + "/hypr/wallpaper_effects/.wallpaper_current");
                 }
                 shown_ = true;
                 beginWarpAnim(1.0f, 0.42);
@@ -853,12 +870,13 @@ int App::run() {
             }
         }
 
-        if (shown_ || closing_) {
+        if (animActive_) {
             float t = static_cast<float>((now - animStartTime_) / animDuration_);
             float e = easeOutCubic(t);
             warpProgress_ = animFromWarp_ + (animToWarp_ - animFromWarp_) * e;
             if (t >= 1.0f) {
                 warpProgress_ = animToWarp_;
+                animActive_ = false;
                 if (closing_) {
                     running_ = false;
                     break;
@@ -990,7 +1008,7 @@ int App::run() {
         }
 
         // Smooth 15Hz orbital UI refresh in WiFi mode keeps Keplerian star drift cohesive with 60fps shader tether
-        if (isWifiMode() && shown_ && now >= nextOrbitUiAt_) {
+        if (isWifiMode() && shown_ && !wifi_.networks.empty() && now >= nextOrbitUiAt_) {
             nextOrbitUiAt_ = now + 0.065;
             uiDirty_ = true;
         }
@@ -1023,8 +1041,26 @@ int App::run() {
             std::string prevMsg = wifi_.statusMsg;
             if (wifi_.tick(now)) {
                 ui_.syncNodes(wifi_.networks, logicalW_, logicalH_);
-                if (prevBusy && !wifi_.busy && !wifi_.statusError && !uiState_.promptMode.empty()) {
-                    closePrompt();
+                if (prevBusy && !wifi_.busy) {
+                    if (!wifi_.statusError && !uiState_.promptMode.empty()) {
+                        closePrompt();
+                    } else if (wifi_.statusError) {
+                        std::string failedSsid;
+                        if (wifi_.consumeConnectFailure(failedSsid) && uiState_.promptMode != "password") {
+                            for (const auto& n : wifi_.networks) {
+                                if (n.ssid == failedSsid && n.secured) {
+                                    uiState_.selectedSsid = n.ssid;
+                                    uiState_.selectedNet = n;
+                                    uiState_.passwordText.clear();
+                                    uiState_.showPassword = false;
+                                    uiState_.promptMode = "password";
+                                    uiState_.caretVisible = true;
+                                    lastBlinkToggle_ = now;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
                 uiDirty_ = true;
             } else if (prevMsg != wifi_.statusMsg) {
@@ -1036,7 +1072,7 @@ int App::run() {
             renderAndCommit();
         }
 
-        std::vector<pollfd> pfds;
+        pfds.clear();
         int wlFd = wl_display_get_fd(display_);
         pfds.push_back({wlFd, POLLIN, 0});
 
@@ -1046,7 +1082,7 @@ int App::run() {
         int bridgeFd = hypr_.bridgeFd();
         if (bridgeFd >= 0) pfds.push_back({bridgeFd, POLLIN, 0});
 
-        std::vector<int> wifiFds;
+        wifiFds.clear();
         if (isWifiMode()) {
             wifi_.fillPollFds(wifiFds);
             for (int f : wifiFds) pfds.push_back({f, POLLIN, 0});
@@ -1057,7 +1093,8 @@ int App::run() {
         }
         wl_display_flush(display_);
 
-        int pr = poll(pfds.data(), pfds.size(), 12);
+        int pollMs = framePending_ ? 40 : 12;
+        int pr = poll(pfds.data(), pfds.size(), pollMs);
         if (pr > 0) {
             if (pfds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
                 wl_display_read_events(display_);

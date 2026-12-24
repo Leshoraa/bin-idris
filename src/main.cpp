@@ -4,6 +4,7 @@
 #include "wallust.hpp"
 
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -19,31 +20,77 @@ void handleTerm(int) {
 void handleUsr1(int) {
     if (g_app) g_app->requestSmoothClose();
 }
+
+void printUsage(const char* argv0) {
+    std::printf(
+        "Usage: %s [OPTIONS]\n\n"
+        "Options:\n"
+        "  --mode <wifi|surf|surf-pin>    Overlay mode (default: wifi, or BH_MODE env)\n"
+        "  --render-preview <out.png>     Render an offscreen preview PNG and exit\n"
+        "  --preview-time <sec>           Simulation time for offscreen preview (default: 3.2)\n"
+        "  --preview-zoom <factor>        Camera zoom for offscreen preview (default: 1.0)\n"
+        "  --conn-start <0..1.05>         Tidal plasma stream tail progress (default: 0.0)\n"
+        "  --conn-end <0..1.05>           Tidal plasma stream head progress (default: 1.05)\n"
+        "  -h, --help                     Show this help message\n",
+        argv0
+    );
+}
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string modeStr;
+    std::string modeStr = "wifi";
     std::string previewOut;
     float previewTime = 3.2f;
     float previewZoom = 1.0f;
     float connStart = 0.0f;
     float connEnd = 1.05f;
-    if (const char* envMode = std::getenv("BH_MODE")) {
+    if (const char* envMode = std::getenv("BH_MODE"); envMode && envMode[0]) {
         modeStr = envMode;
     }
     for (int i = 1; i < argc; i++) {
-        if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+        const char* arg = argv[i];
+        if (std::strcmp(arg, "-h") == 0 || std::strcmp(arg, "--help") == 0) {
+            printUsage(argv[0]);
+            return 0;
+        } else if (std::strcmp(arg, "--mode") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[bin-idris] Missing value for --mode\n");
+                return 1;
+            }
             modeStr = argv[++i];
-        } else if (std::strcmp(argv[i], "--render-preview") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--render-preview") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[bin-idris] Missing output path for --render-preview\n");
+                return 1;
+            }
             previewOut = argv[++i];
-        } else if (std::strcmp(argv[i], "--preview-time") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--preview-time") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[bin-idris] Missing value for --preview-time\n");
+                return 1;
+            }
             previewTime = std::strtof(argv[++i], nullptr);
-        } else if (std::strcmp(argv[i], "--preview-zoom") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--preview-zoom") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[bin-idris] Missing value for --preview-zoom\n");
+                return 1;
+            }
             previewZoom = std::strtof(argv[++i], nullptr);
-        } else if (std::strcmp(argv[i], "--conn-start") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--conn-start") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[bin-idris] Missing value for --conn-start\n");
+                return 1;
+            }
             connStart = std::strtof(argv[++i], nullptr);
-        } else if (std::strcmp(argv[i], "--conn-end") == 0 && i + 1 < argc) {
+        } else if (std::strcmp(arg, "--conn-end") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "[bin-idris] Missing value for --conn-end\n");
+                return 1;
+            }
             connEnd = std::strtof(argv[++i], nullptr);
+        } else {
+            std::fprintf(stderr, "[bin-idris] Unknown option: %s (try --help)\n", arg);
+            return 1;
         }
     }
 
@@ -104,8 +151,13 @@ int main(int argc, char** argv) {
     }
 
     bh::Mode mode = bh::Mode::Wifi;
-    if (modeStr == "surf") mode = bh::Mode::Surf;
+    if (modeStr == "wifi") mode = bh::Mode::Wifi;
+    else if (modeStr == "surf") mode = bh::Mode::Surf;
     else if (modeStr == "surf-pin") mode = bh::Mode::SurfPin;
+    else {
+        std::fprintf(stderr, "[bin-idris] Invalid --mode '%s' (expected: wifi, surf, surf-pin)\n", modeStr.c_str());
+        return 1;
+    }
 
     bh::App app(mode);
     g_app = &app;

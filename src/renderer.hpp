@@ -102,6 +102,15 @@ private:
     GLint geoTex_ = -1, geoItemSize_ = -1, geoCenter_ = -1, geoTime_ = -1;
     GLint geoWarp_ = -1, geoTilt_ = -1, geoZoom_ = -1, geoTint_ = -1;
     GLint geoFlipY_ = -1, geoConnPos_ = -1, geoConnActive_ = -1, geoConnRange_ = -1;
+    // Precomputed per-frame uniforms for kGeoFrag
+    GLint geoInvHalfMinDim_ = -1, geoTintMul_ = -1, geoEffZoom_ = -1, geoFarSpan_ = -1, geoFarBlend_ = -1;
+    GLint geoCamDist_ = -1, geoTiltCS_ = -1, geoCamPos_ = -1, geoForward_ = -1, geoCamRight_ = -1, geoCamUp_ = -1;
+    GLint geoViewHalfAngle_ = -1, geoOptZoom_ = -1, geoGravStrength_ = -1, geoClosePlunge_ = -1, geoHorizonDive_ = -1, geoPlungeMix_ = -1, geoDeepSing_ = -1;
+    GLint geoBDir_ = -1, geoBObs_ = -1, geoGamObs_ = -1, geoVcam_ = -1, geoLapse0_ = -1, geoSpinY_ = -1;
+    GLint geoRsExtHit_ = -1, geoRSingKill_ = -1, geoRExit_ = -1, geoDiskROut_ = -1;
+    GLint geoSky3DBlend_ = -1, geoDesktopDiveFade_ = -1, geoEin2DFade_ = -1, geoStarPxScale_ = -1, geoSingBlackout_ = -1;
+    GLint geoConnAct_ = -1, geoConnImpactXZ_ = -1, geoConnDiskPx_ = -1, geoConnDiskVel_ = -1;
+    GLint geoWispP1_ = -1, geoWispP2_ = -1, geoWispP3_ = -1, geoWispBBox_ = -1;
 
     GLint fbItemSize_ = -1, fbBg_ = -1, fbFg_ = -1, fbOpacity_ = -1;
 
@@ -115,6 +124,7 @@ private:
     GLuint outputTex_ = 0;
     int outTexW_ = 0, outTexH_ = 0;
     bool outIsBgra_ = true, outHasAlpha_ = false;
+    bool desktopStaticBaked_ = false;
 
     GLuint uiTex_ = 0;
     int uiTexW_ = 0, uiTexH_ = 0;

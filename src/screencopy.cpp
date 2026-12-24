@@ -255,6 +255,13 @@ void ScreencopyManager::startSlotSession(CaptureSlot& slot, ext_image_capture_so
     slot.owner = this;
     slot.source = src;
     slot.stopped = false;
+    slot.dirty = false;
+    slot.pendingNext = false;
+    slot.awaitingFrame = false;
+    slot.formatReady = false;
+    slot.reqWidth = 0;
+    slot.reqHeight = 0;
+    slot.retryAfter = 0.0;
     slot.hasXrgb = slot.hasArgb = slot.hasXbgr = slot.hasAbgr = false;
     slot.formatFound = false;
     slot.session = ext_image_copy_capture_manager_v1_create_session(copyMgr_, src, 0);

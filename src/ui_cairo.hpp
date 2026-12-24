@@ -6,6 +6,7 @@
 
 #include <cairo/cairo.h>
 #include <cstdint>
+#include <pango/pangocairo.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -34,6 +35,7 @@ enum class HitKind {
     Node,
     PromptBg,
     PromptClose,
+    PromptForget,
     PromptInput,
     PromptEye,
     PromptAction,
@@ -65,6 +67,7 @@ struct UiState {
 
     int hoveredNode = -1;
     bool hoverAction = false;
+    bool hoverForget = false;
     std::string promptMode; // "", "password", "connected"
     std::string selectedSsid;
     WifiNet selectedNet;
@@ -112,16 +115,22 @@ private:
 
     Rect promptRect_;
     Rect closeRect_;
+    Rect forgetRect_;
     Rect inputRect_;
     Rect eyeRect_;
     Rect actionRect_;
     Rect coreRect_;
 
+    std::unordered_map<uint64_t, PangoFontDescription*> fontCache_;
+
+    const PangoFontDescription* getFontDesc(double size, bool bold);
     void ensureSurface(int w, int h);
     void drawRoundedRect(cairo_t* cr, double x, double y, double w, double h, double r);
-    void drawText(cairo_t* cr, const std::string& text, double x, double y, double size,
+    void prepareLayout(PangoLayout* layout, const std::string& text, double size, bool bold, double& outW, double& outH);
+    void drawPreparedLayout(cairo_t* cr, PangoLayout* layout, double x, double y, double textW, const ColorRGBA& col, bool outline, int align);
+    void drawText(cairo_t* cr, PangoLayout* layout, const std::string& text, double x, double y, double size,
                   const ColorRGBA& col, bool bold, bool outline, int align); // align: 0=left,1=center,2=right
-    void measureText(cairo_t* cr, const std::string& text, double size, bool bold, double& outW, double& outH);
+    void measureText(PangoLayout* layout, const std::string& text, double size, bool bold, double& outW, double& outH);
 };
 
 } // namespace bh

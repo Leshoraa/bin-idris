@@ -53,6 +53,7 @@ private:
     bool running_ = true;
     bool shown_ = false;
     bool closing_ = false;
+    bool animActive_ = false;
     bool configured_ = false;
     bool framePending_ = false;
     bool wifiActiveWritten_ = false;

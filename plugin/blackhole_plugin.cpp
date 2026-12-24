@@ -341,6 +341,9 @@ struct PluginState {
     double lastWallustLoad = 0.0;
     int sockFd = -1;
 
+    GLuint cachedProg = 0;
+    GLint locTime = -1, locWarp = -1, locCenter = -1, locTilt = -1, locZoom = -1, locTint = -1, locRes = -1;
+
     PHLMONITORREF lastMon;
     CHyprSignalListener tickListener;
     CHyprSignalListener renderListener;
@@ -359,9 +362,15 @@ float clampf(float v, float lo, float hi) {
 }
 
 void loadWallustTint() {
-    const char* home = std::getenv("HOME");
-    if (!home) return;
-    std::string path = std::string(home) + "/.config/waybar/wallust/colors-waybar.css";
+    std::string cfg;
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0]) {
+        cfg = xdg;
+    } else if (const char* home = std::getenv("HOME"); home && home[0]) {
+        cfg = std::string(home) + "/.config";
+    } else {
+        return;
+    }
+    std::string path = cfg + "/waybar/wallust/colors-waybar.css";
     std::ifstream f(path);
     if (!f.is_open()) return;
     std::string line;
@@ -496,7 +505,11 @@ void drainSocket() {
     char buf[512];
     while (true) {
         ssize_t n = recv(g_st.sockFd, buf, sizeof(buf) - 1, 0);
-        if (n <= 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         buf[n] = '\0';
         std::istringstream iss(buf);
         std::string line;
@@ -553,6 +566,16 @@ void onRenderStage(const Event::SRenderStageEvent& ev) {
 
         auto prev = Render::GL::g_pHyprOpenGL->useShader(shader);
         GLuint prog = shader->program();
+        if (prog != g_st.cachedProg) {
+            g_st.cachedProg = prog;
+            g_st.locTime = glGetUniformLocation(prog, "bhTime");
+            g_st.locWarp = glGetUniformLocation(prog, "bhWarp");
+            g_st.locCenter = glGetUniformLocation(prog, "bhCenter");
+            g_st.locTilt = glGetUniformLocation(prog, "bhTilt");
+            g_st.locZoom = glGetUniformLocation(prog, "bhZoom");
+            g_st.locTint = glGetUniformLocation(prog, "bhTint");
+            g_st.locRes = glGetUniformLocation(prog, "bhRes");
+        }
 
         float resW = 1920.0f, resH = 1200.0f;
         if (ev.monitor) {
@@ -562,13 +585,13 @@ void onRenderStage(const Event::SRenderStageEvent& ev) {
             }
         }
 
-        if (GLint loc = glGetUniformLocation(prog, "bhTime"); loc >= 0) glUniform1f(loc, g_st.bhTime);
-        if (GLint loc = glGetUniformLocation(prog, "bhWarp"); loc >= 0) glUniform1f(loc, g_st.warp);
-        if (GLint loc = glGetUniformLocation(prog, "bhCenter"); loc >= 0) glUniform2f(loc, g_st.cx, g_st.cy);
-        if (GLint loc = glGetUniformLocation(prog, "bhTilt"); loc >= 0) glUniform1f(loc, g_st.tilt);
-        if (GLint loc = glGetUniformLocation(prog, "bhZoom"); loc >= 0) glUniform1f(loc, g_st.zoom);
-        if (GLint loc = glGetUniformLocation(prog, "bhTint"); loc >= 0) glUniform3f(loc, g_st.tintR, g_st.tintG, g_st.tintB);
-        if (GLint loc = glGetUniformLocation(prog, "bhRes"); loc >= 0) glUniform2f(loc, resW, resH);
+        if (g_st.locTime >= 0) glUniform1f(g_st.locTime, g_st.bhTime);
+        if (g_st.locWarp >= 0) glUniform1f(g_st.locWarp, g_st.warp);
+        if (g_st.locCenter >= 0) glUniform2f(g_st.locCenter, g_st.cx, g_st.cy);
+        if (g_st.locTilt >= 0) glUniform1f(g_st.locTilt, g_st.tilt);
+        if (g_st.locZoom >= 0) glUniform1f(g_st.locZoom, g_st.zoom);
+        if (g_st.locTint >= 0) glUniform3f(g_st.locTint, g_st.tintR, g_st.tintG, g_st.tintB);
+        if (g_st.locRes >= 0) glUniform2f(g_st.locRes, resW, resH);
 
         Render::GL::g_pHyprOpenGL->useShader(prev);
 
