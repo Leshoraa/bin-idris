@@ -2060,22 +2060,19 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
 
     float camPitch = mixF(mixF(0.094f, 0.115f, outBlend), 0.118f, closePlunge);
 
-    // Single continuous Kerr-Schild trajectory: exterior approach -> photon sphere -> r+ -> Region II
-    // sky dome -> Cauchy r- Blue-Sheet -> helical Ringularity portal (rho~0.18 < a=0.40) -> r<0 Antiverse
+    // Single continuous Kerr-Schild trajectory: exterior approach -> photon sphere -> Region II ->
+    // Cauchy r- -> symmetric ~55 deg polar plunge through 3D Ringularity eye -> r<0 Antiverse
     V3 camPosExt = {0.0f, std::sin(camPitch) * camDistExt, std::cos(camPitch) * camDistExt};
     float dSigned = camDistSigned;
     float thBlend = (effZoom > 1.0f) ? smoothstepF(3.40f, 1.15f, dSigned) : 0.0f;
     float antiOut = std::max(-0.08f - dSigned, 0.0f);
-    float phiOrb = 0.55f * smoothstepF(1.80f, 0.25f, dSigned) + 0.65f * smoothstepF(0.25f, -1.25f, dSigned);
-    float rhoMin = 0.17f * std::exp(-(dSigned / 0.48f) * (dSigned / 0.48f));
-    float baseY = 0.54f * dSigned - 0.56f * antiOut;
-    float baseZ = 0.84f * dSigned - 0.82f * antiOut;
-    float cPhi = std::cos(phiOrb), sPhi = std::sin(phiOrb);
-    V3 camPosThroat = {
-        rhoMin * cPhi + baseZ * 0.20f * sPhi,
-        baseY,
-        rhoMin * sPhi + baseZ * cPhi
-    };
+    float steep = smoothstepF(1.60f, 0.25f, dSigned);
+    float cyW = 0.50f + 0.30f * steep;
+    float czW = std::sqrt(std::max(1.0f - cyW * cyW, 0.16f));
+    float rhoMin = 0.030f * std::exp(-(dSigned / 0.36f) * (dSigned / 0.36f));
+    float baseY = cyW * dSigned - 0.62f * antiOut;
+    float baseZ = czW * dSigned - 0.78f * antiOut;
+    V3 camPosThroat = {rhoMin, baseY, baseZ};
     V3 camPos = {
         mixF(camPosExt.x, camPosThroat.x, thBlend),
         mixF(camPosExt.y, camPosThroat.y, thBlend),
@@ -2092,30 +2089,30 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
     V3 rHat = norm3(camPos);
     V3 phiHat = norm3({camPos.z, 0.0f, -camPos.x});
 
-    float rimGl = (effZoom > 1.0f) ? smoothstepF(3.50f, 1.40f, dSigned) * (1.0f - smoothstepF(0.95f, 0.22f, dSigned)) : 0.0f;
-    float domeLook = (effZoom > 1.0f) ? smoothstepF(2.80f, 1.05f, dSigned) * (1.0f - smoothstepF(0.36f, -0.06f, dSigned)) : 0.0f;
-    float camAz = (closePlunge * 0.36f) * (1.0f - 0.50f * thBlend) + 0.34f * rimGl;
+    float rimGl = (effZoom > 1.0f) ? smoothstepF(3.40f, 1.40f, dSigned) * (1.0f - smoothstepF(1.10f, 0.35f, dSigned)) : 0.0f;
+    float domeLook = (effZoom > 1.0f) ? smoothstepF(2.80f, 1.05f, dSigned) * (1.0f - smoothstepF(0.62f, 0.16f, dSigned)) : 0.0f;
+    float camAz = (closePlunge * 0.28f) * (1.0f - 0.65f * thBlend) + 0.14f * rimGl;
     float cAz = std::cos(camAz), sAz = std::sin(camAz);
     V3 worldUp = {0.0f, 1.0f, 0.0f};
     V3 forwardExt = norm3({
         -rHatExt.x * cAz + phiHatExt.x * sAz,
-        -rHatExt.y * cAz + phiHatExt.y * sAz + 0.36f * domeLook,
+        -rHatExt.y * cAz + phiHatExt.y * sAz + 0.30f * domeLook,
         -rHatExt.z * cAz + phiHatExt.z * sAz
     });
 
     V3 lookRing = norm3({-camPos.x, -camPos.y, -camPos.z});
-    float inPortal = std::exp(-(dSigned / 0.16f) * (dSigned / 0.16f));
-    float antiW = smoothstepF(0.14f, -0.14f, dSigned);
-    V3 portalDir = norm3({-0.28f * cPhi, -0.34f, -0.90f});
-    V3 tgtDir = {
-        mixF(lookRing.x, portalDir.x, 0.35f * inPortal),
-        mixF(lookRing.y, portalDir.y, 0.35f * inPortal),
-        mixF(lookRing.z, portalDir.z, 0.35f * inPortal)
+    float inPortal = smoothstepF(0.24f, 0.03f, dSigned) * (1.0f - smoothstepF(-0.03f, -0.30f, dSigned));
+    float antiW = smoothstepF(-0.03f, -0.30f, dSigned);
+    V3 plungeFwd = norm3({0.0f, -0.78f, -0.62f});
+    V3 baseDir = {
+        mixF(lookRing.x, plungeFwd.x, 0.85f * inPortal),
+        mixF(lookRing.y, plungeFwd.y, 0.85f * inPortal),
+        mixF(lookRing.z, plungeFwd.z, 0.85f * inPortal)
     };
-    tgtDir = norm3({
-        mixF(tgtDir.x, lookRing.x, antiW) + phiHatExt.x * (0.28f * rimGl),
-        mixF(tgtDir.y, lookRing.y, antiW) + 0.68f * domeLook,
-        mixF(tgtDir.z, lookRing.z, antiW) + phiHatExt.z * (0.28f * rimGl)
+    V3 tgtDir = norm3({
+        mixF(baseDir.x, lookRing.x, antiW) + phiHatExt.x * (0.12f * rimGl),
+        mixF(baseDir.y, lookRing.y, antiW) + 0.48f * domeLook,
+        mixF(baseDir.z, lookRing.z, antiW) + phiHatExt.z * (0.12f * rimGl)
     });
     V3 forward = norm3({
         mixF(forwardExt.x, tgtDir.x, thBlend),
@@ -2127,7 +2124,7 @@ void Renderer::renderHdrComposite(const RenderParams& params, float cx, float cy
 
     float optZoom = clampF(effZoom / 52.0f, 1.0f, 1.55f);
     float fovFadeClose = 0.67f / (1.0f + 0.07f * std::log(std::max(effZoom / 35.0f, 1.0f)));
-    float fovPlunge = 1.14f + 0.06f * smoothstepF(5.0f, 10.5f, zClose) - 0.28f * smoothstepF(12.2f, 16.5f, zClose);
+    float fovPlunge = 1.18f + 0.28f * smoothstepF(5.0f, 10.6f, zClose) - 0.58f * smoothstepF(11.8f, 16.5f, zClose);
     float viewHalfAngle = (effZoom <= 1.0f)
         ? (24.5f * 0.67f) / (camDistExt * effZoom)
         : mixF(fovFadeClose, fovPlunge, smoothstepF(2.40f, 5.20f, zClose));
