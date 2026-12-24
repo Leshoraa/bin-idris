@@ -111,6 +111,7 @@ private:
     GLint geoSky3DBlend_ = -1, geoDesktopDiveFade_ = -1, geoEin2DFade_ = -1, geoStarPxScale_ = -1, geoSingBlackout_ = -1;
     GLint geoConnAct_ = -1, geoConnImpactXZ_ = -1, geoConnDiskPx_ = -1, geoConnDiskVel_ = -1;
     GLint geoWispP1_ = -1, geoWispP2_ = -1, geoWispP3_ = -1, geoWispBBox_ = -1;
+    GLint geoKsE0_ = -1, geoKsE1_ = -1, geoKsE2_ = -1, geoKsE3_ = -1, geoKsInfo_ = -1;
 
     GLint fbItemSize_ = -1, fbBg_ = -1, fbFg_ = -1, fbOpacity_ = -1;
 
