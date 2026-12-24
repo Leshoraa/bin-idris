@@ -349,6 +349,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_save(cr);
         cairo_translate(cr, nx, ny);
 
+        cairo_save(cr);
         if (u.net.inUse) {
             double toBh = std::atan2(bhCy - ny, bhCx - nx);
             cairo_rotate(cr, toBh);

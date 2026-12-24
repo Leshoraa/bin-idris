@@ -403,7 +403,7 @@ float macroCloudSeed(vec2 p) {
 // Differential Keplerian shear + curl eddies + Novikov-Thorne temperature + dark silicate dust lanes + relativistic beaming
 vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpactXZ, float connActive, float plungeMix, float bendSoFar) {
     const float rISCO = 1.54;
-    float rPlunge = mix(1.14, 0.99, plungeMix);
+    float rPlunge = mix(1.18, 1.44, plungeMix);
     const float rOut = 21.80;
     float r = length(hit.xz);
     if (r < rPlunge || r > rOut) return vec4(0.0);
@@ -425,16 +425,19 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
     float tLoop = mod(uTime * 0.28, 6.2831853);
     vec2 drift = vec2(cos(tLoop), sin(tLoop)) * 0.38;
 
-    // Controlled taut Keplerian curl shear (dv_r << v_phi prevents unrealistic wavy marble ripples)
-    vec3 curlField = fbmGrad3(pDisk * 0.42 + vec2(3.1, 1.4) + drift);
+    vec3 curlField = fbmGrad2(pDisk * 0.42 + vec2(3.1, 1.4) + drift);
     vec2 curlVel = vec2(-curlField.z, curlField.y);
-    vec2 wOff = curlVel * 0.24 + vec2(curlField.x - 0.5) * 0.42;
+    vec2 wOff = curlVel * 0.18 + vec2(curlField.x - 0.5) * 0.30;
 
-    vec3 macroGrad = fbmGrad2(pShear * 0.58 + wOff * 0.48);
+    vec3 macroGrad = fbmGrad2(pShear * 0.72 + wOff * 0.42);
     float macroCloud = macroGrad.x;
-    float microWisps = ridged2(pShear * 1.18 + wOff * 0.58 + vec2(macroCloud * 0.85, -macroCloud * 0.65));
 
-    // Analytic grazing anti-aliasing prevents sub-pixel Nyquist stippling on the far upper edge & lensed arch
+    // Azimuthally sheared orbital frame for fine MRI plasma fibers with 360-degree continuity
+    vec2 pFib = vec2(cos(phiKep + logR * 1.35), sin(phiKep + logR * 1.35)) * (1.8 + 0.55 * logR)
+              + vec2(logR * 11.5, -logR * 7.8) + wOff * 0.48;
+    float fibMed = ridged2(pFib * 1.25 + vec2(macroCloud * 0.35, -macroCloud * 0.25));
+    float fibFine = ridged2(pFib * 2.85 - wOff * 0.42 + vec2(fibMed * 0.40, -fibMed * 0.30));
+
     float grazing = smoothstep(0.035, 0.17, abs(rayDir.y));
     float farDampExt = (crossIdx == 0)
         ? smoothstep(-16.0, 2.5, hit.z) * grazing
@@ -443,68 +446,66 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
         ? grazing
         : exp(-max(r - 5.5, 0.0) * 0.20) * smoothstep(0.06, 0.22, abs(rayDir.y));
     float farDamp = mix(farDampExt, farDampPlunge, plungeMix);
-    // Smooth high-order photon-ring crossings & heavily bent rays so Einstein rims stay silky smooth without Nyquist grain
-    float bendAlias = smoothstep(3.8, 1.8, bendSoFar);
+    // Keep foreground disk textures sharp across all close approach angles; only smooth compressed outer Einstein loops
+    float bendAlias = smoothstep(5.0, 3.6, bendSoFar);
     float ringSmooth = ((crossIdx <= 1) ? farDamp : farDamp * exp(-float(crossIdx - 1) * 1.65)) * bendAlias;
 
-    // Taut longitudinal magnetorotational (MRI) silk filaments streaming smoothly around the shadow
+    float strandGrain = mix(fibMed, fibMed * 0.58 + fibFine * 0.42, ringSmooth);
+    float shearWisps = ridged2(pShear * 1.65 + wOff * 0.55 + vec2(macroCloud * 0.65, -macroCloud * 0.50));
+    float microWisps = mix(shearWisps, strandGrain, mix(0.45, 0.80, smoothstep(8.5, 1.8, r)));
+
     float archSilkMix = (crossIdx == 0) ? 1.0 : exp(-max(r - 2.30, 0.0) * 0.58) * ((crossIdx >= 2) ? 0.15 : 1.0);
-    float silkPhase = logR * 21.0 + curlField.x * 2.2 - curlVel.x * 0.55 - mod(uTime * 0.35, 6.2831853);
+    float silkPhase = logR * 23.0 + curlField.x * 2.2 - curlVel.x * 0.55 - mod(uTime * 0.35, 6.2831853);
     float silkBase = pow(0.5 + 0.5 * sin(silkPhase + sin(phiBase * 2.0 + curlField.x * 1.1)), 2.2);
-    float silkHi = pow(0.5 + 0.5 * sin(logR * 36.0 + curlVel.y * 1.4 + macroCloudSeed(pShear) - mod(uTime * 0.55, 6.2831853)), 2.5);
-    float silkRibbons = mix(0.48, silkBase, (0.14 + 0.86 * ringSmooth) * archSilkMix) * 0.64
-                      + mix(0.38, silkHi, ringSmooth * archSilkMix) * 0.36;
+    float silkHi = pow(0.5 + 0.5 * sin(logR * 40.0 + curlVel.y * 1.4 + curlField.x * 2.4 - mod(uTime * 0.55, 6.2831853)), 2.5);
+    float silkRibbons = mix(0.48, silkBase, (0.16 + 0.84 * ringSmooth) * archSilkMix) * 0.62
+                      + mix(0.38, silkHi, ringSmooth * archSilkMix) * 0.38;
 
-    float cloudMask = smoothstep(0.10, 0.74, macroCloud);
-    float wispDetail = mix(0.50, smoothstep(0.06, 0.92, microWisps), (0.16 + 0.84 * ringSmooth) * ((crossIdx >= 2) ? 0.25 : 1.0));
+    // Dense optically-thick inner plasma floor prevents circular holes while keeping hairline dust lanes
+    float cloudFloor = mix(0.08, 0.66, smoothstep(8.5, 2.0, r)) * (1.0 - smoothstep(11.5, rOut, r));
+    float cloudMask = mix(cloudFloor, 1.0, smoothstep(0.08, 0.78, macroCloud));
+    float wispDetail = mix(0.48, smoothstep(0.06, 0.92, microWisps), (0.24 + 0.76 * ringSmooth) * ((crossIdx >= 2) ? 0.25 : 1.0));
 
-    // Fine pulverized silicate/ember star-dust knots embedded along taut spiral streamlines
-    float dustKnots = pow(clamp(microWisps * (0.48 + 0.52 * macroCloud), 0.0, 1.0), 2.4) * ringSmooth;
-    float finePowder = pow(clamp(abs(curlVel.x * 0.45 + curlVel.y * 0.45) * microWisps, 0.0, 1.0), 1.6) * ringSmooth;
+    float dustKnots = pow(clamp(microWisps * (0.48 + 0.52 * macroCloud), 0.0, 1.0), 2.2) * ringSmooth;
+    float finePowder = pow(clamp(abs(curlVel.x * 0.45 + curlVel.y * 0.45) * microWisps, 0.0, 1.0), 1.5) * ringSmooth;
 
-    float wispBlend = mix(0.34, 0.78, smoothstep(1.8, 5.4, r));
-    float rawSmoky = mix(cloudMask, cloudMask * (0.36 + 0.54 * wispDetail + 0.58 * silkRibbons + 0.40 * dustKnots + 0.22 * finePowder), wispBlend);
+    float wispBlend = mix(0.48, 0.84, smoothstep(1.6, 5.0, r));
+    float rawSmoky = mix(cloudMask, cloudMask * (0.50 + 0.44 * wispDetail + 0.54 * silkRibbons + 0.28 * dustKnots + 0.18 * finePowder), wispBlend);
 
-    // Sleek orbit-aligned shear streaks spanning the front disk cleanly
-    if (crossIdx == 0 && r > 2.4) {
+    if (crossIdx == 0 && r > 3.0) {
         float th = mod(phiBase, 6.2831853);
-        float sA = ridged2(vec2(th * 3.8, logR * 17.5 + wOff.x * 0.42));
-        float sB = ridged2(vec2((th - 6.2831853) * 3.8, logR * 17.5 + wOff.x * 0.42));
-        float streak = mix(0.52, mix(sA, sB, th / 6.2831853), farDamp);
-        rawSmoky *= mix(1.0, 0.68 + 0.62 * smoothstep(0.20, 0.86, streak), smoothstep(2.4, 5.8, r));
+        float sA = ridged2(vec2(th * 4.2, logR * 18.5 + wOff.x * 0.42));
+        float sB = ridged2(vec2((th - 6.2831853) * 4.2, logR * 18.5 + wOff.x * 0.42));
+        float streak = mix(0.55, mix(sA, sB, th / 6.2831853), farDamp);
+        rawSmoky *= mix(1.0, 0.78 + 0.46 * smoothstep(0.18, 0.88, streak), smoothstep(3.0, 6.5, r));
     }
 
-    // Inner ballistic plunging region (rPlunge..rISCO) transitions into Novikov-Thorne disk outside rISCO
-    float plungeMask = smoothstep(rPlunge, rISCO + 0.24, r);
-    float innerEdge = mix(plungeMask * 0.44, 1.0, smoothstep(rISCO - 0.14, rISCO + 0.32, r));
+    float plungeMask = smoothstep(rPlunge, rISCO + 0.16, r);
+    float innerEdge = mix(plungeMask * mix(0.24, 0.0, plungeMix), 1.0, smoothstep(rISCO - 0.10, rISCO + 0.26, r));
     float rEdge = rOut * (0.76 + 0.22 * macroCloud);
     float outerFade = pow(max(1.0 - smoothstep(rOut * 0.28, rEdge, r), 0.0), 1.65);
 
-    // Shepard-tone infinite fractal micro-filaments unlocked cleanly during deep forward zoom (> 2.0x)
-    // Anti-aliased smoothly on grazing/high-order photon-ring crossings so curved rims stay silky-smooth
-    float detailDamp = ((crossIdx == 0) ? mix(1.0, smoothstep(0.05, 0.22, abs(rayDir.y)), plungeMix) : exp(-float(crossIdx) * 1.45)) * bendAlias;
-    float deepDive = smoothstep(2.0, 6.5, uZoom) * detailDamp;
+    float detailDamp = ((crossIdx == 0) ? mix(1.0, smoothstep(0.04, 0.20, abs(rayDir.y)), plungeMix) : exp(-float(crossIdx) * 1.65)) * bendAlias;
+    float deepDive = smoothstep(1.8, 6.0, uZoom) * detailDamp;
     float deepDetail = 0.5;
-    if (deepDive > 0.01) {
-        float l2z = clamp(log2(uZoom / 2.0), 0.0, 42.0);
+    if (crossIdx == 0 && deepDive > 0.02) {
+        float l2z = clamp(log2(uZoom / 1.8), 0.0, 42.0);
         float wA = 0.5 - 0.5 * cos(l2z * 3.14159265);
-        float octA = mod(floor(l2z * 0.5) * 2.0, 10.0);
-        float octB = mod(floor((l2z - 1.0) * 0.5) * 2.0 + 1.0, 10.0);
+        float octA = mod(floor(l2z * 0.5) * 2.0, 8.0);
+        float octB = mod(floor((l2z - 1.0) * 0.5) * 2.0 + 1.0, 8.0);
         float sA = pow(2.0, octA);
         float sB = pow(2.0, octB);
-        vec2 fpA = pShear * (0.55 * sA);
-        vec2 fpB = pShear * (0.55 * sB);
-        float dA = ridged2(fpA + wOff * 0.35);
-        float dB = ridged2(fpB + wOff * 0.35);
-        deepDetail = smoothstep(0.08, 0.88, mix(dB, dA, wA));
-        rawSmoky = mix(rawSmoky, rawSmoky * (0.28 + 1.35 * deepDetail), 0.82 * deepDive);
-        silkRibbons = mix(silkRibbons, deepDetail, 0.65 * deepDive);
-        wispDetail = mix(wispDetail, deepDetail, 0.68 * deepDive);
+        float dA = ridged2(pFib * (0.95 * sA) + wOff * 0.35);
+        float dB = ridged2(pFib * (0.95 * sB) + wOff * 0.35);
+        deepDetail = smoothstep(0.08, 0.90, mix(dB, dA, wA));
+        rawSmoky = mix(rawSmoky, rawSmoky * (0.58 + 0.88 * deepDetail), 0.72 * deepDive);
+        silkRibbons = mix(silkRibbons, deepDetail, 0.60 * deepDive);
+        wispDetail = mix(wispDetail, deepDetail, 0.64 * deepDive);
     }
 
-    float dustVeil = mix(0.05, 1.98, pow(max(rawSmoky, 0.0), 1.52));
+    float veilPow = mix(1.42, 1.14, smoothstep(7.5, 2.0, r));
+    float dustVeil = mix(0.08, 1.94, pow(max(rawSmoky, 0.0), veilPow));
 
-    // Novikov-Thorne radial stress factor peaking cleanly outside ISCO + balanced outer envelope
     float ntStress = max(1.0 - sqrt(1.22 / max(r, 1.22)), 0.0) / pow(max(r / rISCO, 1.0), 0.72);
     float radialCore = exp(-(r - rISCO) * 0.155);
     float radialTail = exp(-(r - rISCO) * 0.115) * 0.46;
@@ -512,12 +513,12 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
     float outerFeather = mix(1.0, 0.22 + 0.94 * cloudMask, smoothstep(rISCO + 2.2, rOut * 0.56, r));
 
     float iscoBoost = (ntStress * 0.92 + exp(-pow((r - (rISCO + 0.28)) / 0.68, 2.0)) * 0.18);
-    float iscoMod = mix(0.45 + 0.55 * cloudMask, 0.08 + 1.38 * deepDetail, deepDive);
+    float iscoMod = mix(0.55 + 0.45 * cloudMask, 0.46 + 0.84 * deepDetail, deepDive);
     float density = innerEdge * outerFade * outerFeather * (radialFall * dustVeil * 1.32 + iscoBoost * iscoMod);
 
-    // Dark carbonaceous/silicate dust lane extinction in cool troughs (sustained into deep fractal zoom!)
-    float darkLane = (1.0 - cloudMask) * (0.35 + 0.65 * wispDetail) * smoothstep(2.4, 10.5, r);
-    darkLane = mix(darkLane, (1.0 - smoothstep(0.16, 0.74, deepDetail)) * 0.92, deepDive);
+    // Thin dark dust filaments along troughs rather than blobby holes
+    float darkLane = pow(1.0 - wispDetail, 2.0) * (1.0 - cloudMask * 0.65) * smoothstep(2.0, 9.5, r);
+    darkLane = mix(darkLane, (1.0 - smoothstep(0.14, 0.64, deepDetail)) * 0.46, deepDive);
 
     // 3D Circularization Shock & Relativistic Self-Intersection Wake from collapsing star
     float impactHeat = 0.0;
@@ -570,7 +571,7 @@ vec4 sampleDisk(vec3 hit, vec3 rayDir, int crossIdx, vec3 tintMul, vec2 connImpa
     c *= mix(vec3(1.0), vec3(0.45, 0.34, 0.28), darkLane * 0.45);
     c *= tintMul;
 
-    float alphaFront = clamp(1.0 - exp(-(density + darkLane * 0.28) * 1.56), 0.0, mix(0.92, 0.76, plungeMix));
+    float alphaFront = clamp(1.0 - exp(-(density + darkLane * 0.28) * 1.68), 0.0, mix(0.93, 0.90, plungeMix));
     float alphaBack = clamp(density * archOuter * mix(0.34, 0.46, plungeMix), 0.0, mix(0.68, 0.74, plungeMix)) * smoothstep(0.04, 0.20, abs(rayDir.y));
     float alpha = (crossIdx == 0) ? alphaFront : alphaBack;
     float frontVis = (crossIdx == 0) ? mix(1.06, 1.30, smoothstep(-1.5, 1.8, hit.z)) : 1.0;
@@ -797,12 +798,12 @@ void main() {
     // Unified Horizon-Penetrating Kerr-Painleve River Geodesic Integrator (regular across r=r_s down into interior!)
     if (!(camDist > 8.0 && h2 > 660.0 && !(rdEye.y > 0.17 && h2 > 76.0))) {
         hitHorizon = true;
-        for (int i = 0; i < 84; i++) {
+        for (int i = 0; i < 52; i++) {
             float r2 = dot(pos, pos);
             float r = sqrt(r2);
             minR = min(minR, r);
 
-            if (r < 0.20 || (r < rsExtHit && plungeMix < 0.08 && i > 10)) {
+            if (r < 0.25 || (r < rsExtHit && plungeMix < 0.08 && i > 10)) {
                 hitHorizon = true;
                 break;
             }
@@ -814,16 +815,22 @@ void main() {
             vec3 vSw = vec3(pos.z, 0.0, -pos.x) * wf;
             vec3 k1x = -nhat - (-nn * bb + vSw);
 
+            float nhn = dot(nhat, nn);
+            // Asymptotic horizon capture: photon radially stalled along +r at r <= r_s cannot escape
+            if (r <= 1.04 * gravStrength && nhn > 0.965 && dot(pos, k1x) < 0.08 && i >= 10) {
+                hitHorizon = true;
+                break;
+            }
+
             if (r > max(23.5, camDist * 0.62) && dot(pos, k1x) > 0.0 && i > 1) {
                 hitHorizon = false;
                 break;
             }
-            if (i == 83 && r > 1.05 * gravStrength && dot(pos, k1x) > 0.0) {
+            if (i == 51 && r > 1.05 * gravStrength && dot(pos, k1x) > 0.0) {
                 hitHorizon = false;
                 break;
             }
 
-            float nhn = dot(nhat, nn);
             vec3 gRad = -(bb / max(r, 1e-4)) * (nhat - 1.5 * nhn * nn);
             float qSw = nhat.x * pos.z - nhat.z * pos.x;
             float dwdr = -3.0 * kLT * r2 / (dw * dw);
@@ -831,47 +838,60 @@ void main() {
             vec3 gTot = gRad + gSw;
             vec3 k1h = gTot - nhat * dot(nhat, gTot);
 
-            float dt = clamp(0.18 * r, 0.032, 3.60);
+            float dt = clamp(0.21 * r, 0.038, 3.60);
             bendAcc += length(k1h) * dt;
 
-            vec3 mx = pos + 0.5 * dt * k1x;
-            vec3 mh = normalize(nhat + 0.5 * dt * k1h);
-            float r2m = dot(mx, mx);
-            if (r2m < 0.03) {
-                hitHorizon = true;
-                break;
+            vec3 k2x = k1x;
+            vec3 nextPos;
+            vec3 nextNhat;
+            if (r > 4.2) {
+                nextPos = pos + dt * k1x;
+                nextNhat = normalize(nhat + dt * k1h);
+            } else {
+                vec3 mx = pos + 0.5 * dt * k1x;
+                vec3 mh = normalize(nhat + 0.5 * dt * k1h);
+                float r2m = dot(mx, mx);
+                if (r2m < 0.03) {
+                    hitHorizon = true;
+                    break;
+                }
+                float rm = sqrt(r2m);
+                vec3 nnm = mx / rm;
+                float bbm = sqrt(gravStrength / rm);
+                float dwm = r2m * rm + 0.30;
+                float wfm = kLT / dwm;
+                k2x = -mh - (-nnm * bbm + vec3(mx.z, 0.0, -mx.x) * wfm);
+
+                float nhnm = dot(mh, nnm);
+                vec3 gRadM = -(bbm / rm) * (mh - 1.5 * nhnm * nnm);
+                float qSwM = mh.x * mx.z - mh.z * mx.x;
+                float dwdrM = -3.0 * kLT * r2m / (dwm * dwm);
+                vec3 gTotM = gRadM + vec3(-mh.z * wfm, 0.0, mh.x * wfm) + nnm * (qSwM * dwdrM);
+                vec3 k2h = gTotM - mh * dot(mh, gTotM);
+
+                nextPos = pos + dt * k2x;
+                nextNhat = normalize(nhat + dt * k2h);
             }
-            float rm = sqrt(r2m);
-            vec3 nnm = mx / rm;
-            float bbm = sqrt(gravStrength / rm);
-            float dwm = r2m * rm + 0.30;
-            float wfm = kLT / dwm;
-            vec3 k2x = -mh - (-nnm * bbm + vec3(mx.z, 0.0, -mx.x) * wfm);
 
-            float nhnm = dot(mh, nnm);
-            vec3 gRadM = -(bbm / rm) * (mh - 1.5 * nhnm * nnm);
-            float qSwM = mh.x * mx.z - mh.z * mx.x;
-            float dwdrM = -3.0 * kLT * r2m / (dwm * dwm);
-            vec3 gTotM = gRadM + vec3(-mh.z * wfm, 0.0, mh.x * wfm) + nnm * (qSwM * dwdrM);
-            vec3 k2h = gTotM - mh * dot(mh, gTotM);
-
-            vec3 nextPos = pos + dt * k2x;
-            vec3 nextNhat = normalize(nhat + dt * k2h);
-
-            if ((pos.y > 0.0 && nextPos.y <= 0.0) || (pos.y < 0.0 && nextPos.y >= 0.0)) {
+            if (crossCount < 2 && ((pos.y > 0.0 && nextPos.y <= 0.0) || (pos.y < 0.0 && nextPos.y >= 0.0))) {
                 float tCross = abs(pos.y) / max(abs(pos.y) + abs(nextPos.y), 1e-6);
                 vec3 hit = mix(pos, nextPos, tCross) - 0.5 * dt * tCross * (1.0 - tCross) * (k2x - k1x);
-                vec3 hitDir = normalize(mix(k1x, k2x, tCross));
-                vec4 ds = sampleDisk(hit, hitDir, crossCount, tintMul, connImpactXZ, connAct, plungeMix, bendAcc);
-                if (ds.a > 0.001) {
-                    diskAcc += trans * ds.rgb;
-                    trans *= (1.0 - ds.a);
-                    if (trans < 0.04) {
-                        hitHorizon = false;
-                        break;
+                float hitR = length(hit.xz);
+                if (hitR >= mix(1.18, 1.44, plungeMix) || crossCount == 0) {
+                    vec3 hitDir = normalize(mix(k1x, k2x, tCross));
+                    vec4 ds = sampleDisk(hit, hitDir, crossCount, tintMul, connImpactXZ, connAct, plungeMix, bendAcc);
+                    if (ds.a > 0.001) {
+                        // Damp weak sub-ISCO grazing smudges inside interior void while preserving bright foreground disk
+                        float innerAtten = (hitR < mix(1.24, 1.50, plungeMix)) ? smoothstep(mix(1.06, 1.42, plungeMix), mix(1.24, 1.54, plungeMix), hitR) : 1.0;
+                        diskAcc += trans * ds.rgb * innerAtten;
+                        trans *= (1.0 - ds.a * innerAtten);
+                        if (trans < 0.04) {
+                            hitHorizon = false;
+                            break;
+                        }
                     }
                 }
-                if (length(hit.xz) >= 1.00) {
+                if (hitR >= 1.08) {
                     crossCount++;
                 }
             }
@@ -1001,12 +1021,13 @@ void main() {
             float galW3 = 0.0;
             vec4 void3D = sampleCosmicVoid3D(skyDir, galW3);
             float dustExt3 = void3D.a;
-            float mwT3 = mix(0.955, 0.885, galW3);
-            vec3 stars3D = sampleStars3D(skyDir, 38.0, mwT3, 3.1, dustExt3, skyDeriv) * 0.72
-                         + sampleStars3D(skyDir, 76.0, 0.915, 1.7, dustExt3 * 0.80, skyDeriv) * 0.98
-                         + sampleStars3D(skyDir, 145.0, 0.945, 9.3, dustExt3 * 0.55, skyDeriv) * 1.25;
-            // Subtle relativistic spectral shift & realistic accretion plasma occlusion of background pinpoint stars
+            vec3 stars3D = vec3(0.0);
             float starOcc = smoothstep(0.18, 0.65, trans);
+            if (starOcc > 0.01) {
+                float mwT3 = mix(0.955, 0.885, galW3);
+                stars3D = sampleStars3D(skyDir, 44.0, mwT3, 3.1, dustExt3, skyDeriv) * 0.85
+                        + sampleStars3D(skyDir, 96.0, 0.920, 1.7, dustExt3 * 0.72, skyDeriv) * 1.15;
+            }
             float gClamped = clamp(gSky, 0.72, 1.28);
             vec3 relShift = mix(
                 vec3(1.0),
