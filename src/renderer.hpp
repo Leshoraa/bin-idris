@@ -110,7 +110,7 @@ private:
     GLint geoRExit_ = -1, geoDiskROut_ = -1;
     GLint geoSky3DBlend_ = -1, geoDesktopDiveFade_ = -1, geoEin2DFade_ = -1, geoStarPxScale_ = -1;
     GLint geoConnAct_ = -1, geoConnImpactXZ_ = -1;
-    GLint geoWispP1_ = -1, geoWispP2_ = -1, geoWispP3_ = -1, geoWispBBox_ = -1;
+    GLint geoWispPts_ = -1, geoWispBBox_ = -1;
     GLint geoKsE0_ = -1, geoKsE1_ = -1, geoKsE2_ = -1, geoKsE3_ = -1, geoKsInfo_ = -1;
     GLint geoKsLcH_ = -1, geoKsRadii_ = -1, geoInteriorDyn_ = -1, geoQuantum_ = -1;
 
@@ -134,13 +134,14 @@ private:
     double infallPhase_ = 0.0;
     double cauchyPhase_ = 0.0;
 
+    static constexpr int kWispPts = 40;
     struct TetherCache {
         bool valid = false;
         float connX = 0.0f, connY = 0.0f, cx = 0.0f, cy = 0.0f;
         float zoom = 0.0f, tilt = 0.0f, warp = 0.0f;
         float logW = 0.0f, logH = 0.0f;
         float impX = 0.0f, impZ = 0.0f;
-        float p1x = 0.0f, p1y = 0.0f, p2x = 0.0f, p2y = 0.0f, p3x = 0.0f, p3y = 0.0f;
+        float pts[kWispPts * 4] = {};
         float bbMinX = 0.0f, bbMinY = 0.0f, bbMaxX = -1.0f, bbMaxY = -1.0f;
     };
     TetherCache tetherCache_;

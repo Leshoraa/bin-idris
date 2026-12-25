@@ -64,7 +64,9 @@ private:
     float animToWarp_ = 0.0f;
     double animDuration_ = 0.42;
     float warpProgress_ = 0.0f;
+    double bhTimeD_ = 0.0;
     float bhTime_ = 0.0f;
+    float orbitTime_ = 0.0f;
     double lastTickTime_ = 0.0;
 
     bool snapReady_ = false;

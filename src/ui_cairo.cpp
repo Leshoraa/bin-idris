@@ -470,7 +470,8 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
 
         bool isHovered = (static_cast<int>(i) == st.hoveredNode);
         bool isSelected = (!st.promptMode.empty() && st.selectedSsid == u.net.ssid);
-        bool showPill = isHovered || isSelected;
+        bool showRing = isHovered || isSelected;
+        bool showPill = isHovered && !isSelected;
 
         double sigNorm = clampVal(static_cast<double>(u.net.signal) / 100.0, 0.20, 1.0);
         double g = clampVal(u.glowBlend, 0.0, 1.0);
@@ -478,11 +479,11 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         // Steady starlight without distracting rhythmic pulse, smoothly warming during tidal capture
         double baseLum = 0.50 + sigNorm * 0.46;
         double lum = baseLum + (1.0 - baseLum) * g;
-        if (showPill) lum = std::min(1.0, lum * 1.18);
+        if (showRing) lum = std::min(1.0, lum * 1.18);
 
         double zoomScale = clampVal(st.bhZoom, 0.35, 1.85);
         double baseHaloR = 13.0 + sigNorm * 10.5;
-        double haloR = (baseHaloR + (30.0 - baseHaloR) * g) * (showPill ? 1.20 : 1.0) * zoomScale;
+        double haloR = (baseHaloR + (30.0 - baseHaloR) * g) * (showRing ? 1.20 : 1.0) * zoomScale;
 
         // Harvard spectral star color smoothly blending into heated tidal gold during capture
         double hR = 0.78, hG = 0.87, hB = 0.99;
@@ -538,7 +539,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
             cairo_pattern_destroy(sp);
         }
 
-        if (showPill) {
+        if (showRing) {
             double airyR = (8.0 + 1.5 * g) * zoomScale;
             cairo_new_path(cr);
             cairo_arc(cr, 0, 0, airyR, 0, M_PI * 2.0);
@@ -548,7 +549,7 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         }
 
         double baseCore = 1.5 + sigNorm * 1.4;
-        double coreR = (baseCore + (4.2 - baseCore) * g) * (showPill ? 1.15 : 1.0);
+        double coreR = (baseCore + (4.2 - baseCore) * g) * (showRing ? 1.15 : 1.0);
         cairo_pattern_t* core = cairo_pattern_create_radial(0, 0, 0.0, 0, 0, coreR * 1.45);
         cairo_pattern_add_color_stop_rgba(core, 0.0, 1.0, 1.0, 0.99, 1.0);
         cairo_pattern_add_color_stop_rgba(core, 0.55, hR, hG, hB, 0.92 * lum);
@@ -559,43 +560,47 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         cairo_fill(cr);
         cairo_pattern_destroy(core);
 
-        std::string titleLine = u.net.ssid;
-        bool boldTitle = showPill || (g > 0.5);
-        double titleSize = (g > 0.5) ? 12.2 : 11.4;
-        double subSize = 9.8;
-        double tw = 0, th = 0, sw = 0, sh = 0;
-        prepareLayout(subLayout, u.net.subtitle, subSize, false, sw, sh);
-        prepareLayout(layout, titleLine, titleSize, boldTitle, tw, th);
-        double pillW = std::max(tw, sw) + (showPill ? 18.0 : 8.0);
-        double pillH = th + sh + 2.0 + (showPill ? 10.0 : 2.0);
+        double pillW = 0.0;
+        double pillH = 0.0;
         double labelY = (13.0 + 4.0 * g) * zoomScale;
+        if (!isSelected) {
+            std::string titleLine = u.net.ssid;
+            bool boldTitle = showPill || (g > 0.5);
+            double titleSize = (g > 0.5) ? 12.2 : 11.4;
+            double subSize = 9.8;
+            double tw = 0, th = 0, sw = 0, sh = 0;
+            prepareLayout(subLayout, u.net.subtitle, subSize, false, sw, sh);
+            prepareLayout(layout, titleLine, titleSize, boldTitle, tw, th);
+            pillW = std::max(tw, sw) + (showPill ? 18.0 : 8.0);
+            pillH = th + sh + 2.0 + (showPill ? 10.0 : 2.0);
 
-        if (showPill) {
-            drawRoundedRect(cr, -pillW * 0.5, labelY, pillW, pillH, 6.0);
-            cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.78);
-            cairo_fill_preserve(cr);
-            cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.24 + 0.10 * g);
-            cairo_set_line_width(cr, 0.8);
-            cairo_stroke(cr);
+            if (showPill) {
+                drawRoundedRect(cr, -pillW * 0.5, labelY, pillW, pillH, 6.0);
+                cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.78);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, fg.r, fg.g, fg.b, 0.24 + 0.10 * g);
+                cairo_set_line_width(cr, 0.8);
+                cairo_stroke(cr);
+            }
+
+            double ty = labelY + (pillH - (th + sh + 2.0)) * 0.5;
+            ColorRGBA titleCol = fg;
+            float baseTitleA = showPill ? 0.95f : static_cast<float>(0.68 + sigNorm * 0.24);
+            titleCol.a = baseTitleA + (0.96f - baseTitleA) * static_cast<float>(g);
+            drawPreparedLayout(cr, layout, 0.0, ty, tw, titleCol, true, 1);
+
+            ColorRGBA subCol = fg;
+            float baseSubA = showPill ? 0.72f : static_cast<float>(0.46 + sigNorm * 0.20);
+            subCol.a = baseSubA + (0.72f - baseSubA) * static_cast<float>(g);
+            drawPreparedLayout(cr, subLayout, 0.0, ty + th + 2.0, sw, subCol, true, 1);
         }
-
-        double ty = labelY + (pillH - (th + sh + 2.0)) * 0.5;
-        ColorRGBA titleCol = fg;
-        float baseTitleA = showPill ? 0.95f : static_cast<float>(0.68 + sigNorm * 0.24);
-        titleCol.a = baseTitleA + (0.96f - baseTitleA) * static_cast<float>(g);
-        drawPreparedLayout(cr, layout, 0.0, ty, tw, titleCol, true, 1);
-
-        ColorRGBA subCol = fg;
-        float baseSubA = showPill ? 0.72f : static_cast<float>(0.46 + sigNorm * 0.20);
-        subCol.a = baseSubA + (0.72f - baseSubA) * static_cast<float>(g);
-        drawPreparedLayout(cr, subLayout, 0.0, ty + th + 2.0, sw, subCol, true, 1);
         cairo_restore(cr);
 
         double maxRad = std::max({haloR * (1.0 + 0.26 * stretchMix), spikeSpan + 4.0, pillW * 0.5 + 8.0});
         markLogicalDirty(nx - maxRad - 4.0, ny - maxRad - 4.0, nx + maxRad + 4.0, ny + std::max(maxRad, labelY + pillH + 6.0) + 4.0);
 
         double hitW = std::max(68.0, pillW);
-        double hitH = labelY + pillH + 20.0;
+        double hitH = isSelected ? 40.0 : (labelY + pillH + 20.0);
         u.hitX = nx - hitW * 0.5;
         u.hitY = ny - 20.0;
         u.hitW = hitW;
@@ -614,13 +619,89 @@ void UiCairo::render(const UiState& st, const WallustPalette& pal) {
         double ph = 84.0;
         double px = cx - pw * 0.5;
         double py = std::round(cy + 168.0);
+        const UiNode* anchor = nullptr;
+        for (const auto& u : nodes_) {
+            if (u.net.ssid == st.selectedSsid) {
+                anchor = &u;
+                break;
+            }
+        }
+        bool attached = (anchor != nullptr);
+        bool placeBelow = true;
+        double anchorX = cx, anchorY = cy;
+        double tipX = cx;
+        const double notchHalf = 7.0;
+        const double notchH = 7.0;
+        const double starGap = 20.0;
+        const double edgePad = 16.0;
+        const double bottomReserve = st.statusMsg.empty() ? 16.0 : 60.0;
+        if (attached) {
+            anchorX = clampVal(anchor->screenX, 0.0, st.logicalW);
+            anchorY = clampVal(anchor->screenY, 0.0, st.logicalH);
+            px = std::round(clampVal(anchorX - pw * 0.5, edgePad, std::max(edgePad, st.logicalW - pw - edgePad)));
+            if (anchorY + starGap + ph <= st.logicalH - bottomReserve) {
+                py = std::round(anchorY + starGap);
+                placeBelow = true;
+            } else {
+                py = std::round(clampVal(anchorY - starGap - ph, edgePad, std::max(edgePad, st.logicalH - ph - bottomReserve)));
+                placeBelow = false;
+            }
+            tipX = clampVal(anchorX, px + 22.0, px + pw - 22.0);
+        }
         promptRect_ = {px, py, pw, ph};
-        markLogicalDirty(px - 6.0, py - 6.0, px + pw + 6.0, py + ph + 6.0);
+        double dirtyMinX = std::min(px, attached ? anchorX : px) - 8.0;
+        double dirtyMaxX = std::max(px + pw, attached ? anchorX : (px + pw)) + 8.0;
+        double dirtyMinY = std::min(py - (attached && placeBelow ? notchH : 0.0), attached ? anchorY : py) - 8.0;
+        double dirtyMaxY = std::max(py + ph + (attached && !placeBelow ? notchH : 0.0), attached ? anchorY : (py + ph)) + 8.0;
+        markLogicalDirty(dirtyMinX, dirtyMinY, dirtyMaxX, dirtyMaxY);
 
-        drawRoundedRect(cr, px, py, pw, ph, 11.0);
-        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.92);
+        if (attached) {
+            // Subtle leader line bridging star halo edge to pointer notch tip
+            double tipY = placeBelow ? (py - notchH) : (py + ph + notchH);
+            double dx = anchorX - tipX;
+            double dy = anchorY - tipY;
+            double dist = std::hypot(dx, dy);
+            if (dist > 10.0) {
+                double endGap = 8.0;
+                double ex = anchorX - (dx / dist) * endGap;
+                double ey = anchorY - (dy / dist) * endGap;
+                cairo_pattern_t* lp = cairo_pattern_create_linear(tipX, tipY, ex, ey);
+                cairo_pattern_add_color_stop_rgba(lp, 0.0, pri.r, pri.g, pri.b, 0.44);
+                cairo_pattern_add_color_stop_rgba(lp, 1.0, pri.r, pri.g, pri.b, 0.14);
+                cairo_new_path(cr);
+                cairo_move_to(cr, tipX, tipY);
+                cairo_line_to(cr, ex, ey);
+                cairo_set_line_width(cr, 0.9);
+                cairo_set_source(cr, lp);
+                cairo_stroke(cr);
+                cairo_pattern_destroy(lp);
+            }
+
+            // Unified rounded-rect + pointer notch outline so border never cuts across notch base
+            const double r = 11.0;
+            cairo_new_path(cr);
+            cairo_move_to(cr, px + r, py);
+            if (placeBelow) {
+                cairo_line_to(cr, tipX - notchHalf, py);
+                cairo_line_to(cr, tipX, py - notchH);
+                cairo_line_to(cr, tipX + notchHalf, py);
+            }
+            cairo_arc(cr, px + pw - r, py + r, r, -M_PI * 0.5, 0.0);
+            cairo_arc(cr, px + pw - r, py + ph - r, r, 0.0, M_PI * 0.5);
+            if (!placeBelow) {
+                cairo_line_to(cr, tipX + notchHalf, py + ph);
+                cairo_line_to(cr, tipX, py + ph + notchH);
+                cairo_line_to(cr, tipX - notchHalf, py + ph);
+            }
+            cairo_arc(cr, px + r, py + ph - r, r, M_PI * 0.5, M_PI);
+            cairo_arc(cr, px + r, py + r, r, M_PI, M_PI * 1.5);
+            cairo_close_path(cr);
+        } else {
+            drawRoundedRect(cr, px, py, pw, ph, 11.0);
+        }
+        cairo_set_source_rgba(cr, bg.r, bg.g, bg.b, 0.93);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, pri.r, pri.g, pri.b, 0.42);
+        cairo_set_source_rgba(cr, pri.r, pri.g, pri.b, 0.44);
         cairo_set_line_width(cr, 0.9);
         cairo_stroke(cr);
 

@@ -240,8 +240,8 @@ void App::nudgeSurf(double dx, double dy) {
 }
 
 void App::adjustZoomLog(double deltaLog, bool immediate) {
-    // Allow backing way out (-4.2 => ~0.015x) and advancing forward virtually without limit (40.0 => ~2.35e17x)
-    targetBhLogZoom_ = clampVal(targetBhLogZoom_ + deltaLog, -4.2, 40.0);
+    // Cap zoom cleanly at log(1e8) ~= 18.42068 to match renderer effZoom limit (zero dead-scroll past end)
+    targetBhLogZoom_ = clampVal(targetBhLogZoom_ + deltaLog, -4.2, 18.42068);
     targetBhZoom_ = static_cast<float>(std::exp(targetBhLogZoom_));
     if (immediate) {
         bhLogZoom_ = targetBhLogZoom_;
@@ -651,7 +651,7 @@ void App::renderAndCommit() {
         uiState_.surfOffsetY = surfOffsetY_;
         uiState_.bhZoom = bhZoom_;
         uiState_.bhTilt = bhTilt_;
-        uiState_.bhTime = bhTime_;
+        uiState_.bhTime = orbitTime_;
         uiState_.busy = wifi_.busy;
         uiState_.statusMsg = wifi_.statusMsg;
         uiState_.statusError = wifi_.statusError;
@@ -907,7 +907,12 @@ int App::run() {
         surfSpeed_ *= static_cast<float>(std::exp(-8.0 * dt));
         if (surfSpeed_ < 0.05f) surfSpeed_ = 0.0f;
         // 100% pure wall-clock delta time so drag/redraw rate never accelerates black hole rotation
-        bhTime_ += static_cast<float>(dt);
+        bhTimeD_ += dt;
+        bhTime_ = static_cast<float>(std::fmod(bhTimeD_, 3600.0));
+        bool cardOpen = isWifiMode() && !uiState_.promptMode.empty() && !uiState_.selectedSsid.empty();
+        if (!cardOpen) {
+            orbitTime_ += static_cast<float>(dt);
+        }
 
         // Directional tidal plasma transitions: emerge from star on connect, drain into BH on disconnect
         if (isWifiMode()) {
@@ -1033,7 +1038,7 @@ int App::run() {
             }
 
             if (connAnim_ != ConnAnim::None && !connSsid_.empty()) {
-                double syncTime = (uiDirty_ && warpProgress_ > 0.001f) ? static_cast<double>(bhTime_) : uiState_.bhTime;
+                double syncTime = (uiDirty_ && warpProgress_ > 0.001f) ? static_cast<double>(orbitTime_) : uiState_.bhTime;
                 double targetConnX = 0.0, targetConnY = 0.0;
                 if (ui_.getStarScreenPos(connSsid_, logicalW_, logicalH_, surfOffsetX_, surfOffsetY_, bhZoom_, bhTilt_, syncTime, targetConnX, targetConnY)) {
                     connX_ = static_cast<float>(targetConnX);
@@ -1043,7 +1048,8 @@ int App::run() {
         }
 
         // Smooth 15Hz orbital UI refresh in WiFi mode keeps Keplerian star drift cohesive with 60fps shader tether
-        if (isWifiMode() && shown_ && !wifi_.networks.empty() && now >= nextOrbitUiAt_) {
+        // Paused while detail card is open so the selected star and card remain completely stationary
+        if (isWifiMode() && shown_ && !wifi_.networks.empty() && !cardOpen && now >= nextOrbitUiAt_) {
             nextOrbitUiAt_ = now + 0.065;
             uiDirty_ = true;
         }
